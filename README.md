@@ -287,6 +287,14 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter, run against t
 
 ## Known limits
 
+- **Media libraries come from the Steam Linux Runtime.** A game GameShelf starts
+  runs Proton directly, without `SteamLinuxRuntime_4`, so Wine's GStreamer plugins
+  cannot find libraries the runtime provides (`libnettle.so.8`, `libvpx.so.9`,
+  `libtheoradec.so.1` — `libnettle.so*` is not in Proton's own `files/`, measured).
+  Every such launch logs those warnings; games run, but a game whose cutscenes go
+  through Wine's media stack may have no video. Launching it from Steam is the
+  workaround; running Proton through the runtime's `_v2-entry-point` is the fix
+  if it ever bites.
 - **A Steam shortcut's `LaunchOptions` are not passed on.** Starting the
   shortcut's own executable works, but a flag the shortcut carries (`-windowed`,
   `-dx11`) is only used when Steam itself launches it.

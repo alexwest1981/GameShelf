@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // GameShelf launcher panel: every game found on this machine, grouped by where
@@ -49,11 +50,11 @@ Item {
   readonly property string pluginId: "io.github.alexwest1981.gameshelf"
   readonly property string helper: Qt.resolvedUrl("scan-games.py").toString().replace("file://", "")
 
-  readonly property color themeBg: Color.background
-  readonly property color themeFg: Color.foreground
-  readonly property color themeAccent: Color.accent
-  readonly property color themeMuted: Color.muted
-  readonly property color themeUrgent: Color.urgent
+  readonly property color themeBg: Commons.Color.background
+  readonly property color themeFg: Commons.Color.foreground
+  readonly property color themeAccent: Commons.Color.accent
+  readonly property color themeMuted: Commons.Color.muted
+  readonly property color themeUrgent: Commons.Color.urgent
   readonly property color surfaceBg: Qt.rgba(themeBg.r, themeBg.g, themeBg.b, 0.96)
   readonly property color lineColor: Qt.rgba(themeFg.r, themeFg.g, themeFg.b, 0.14)
   readonly property string fontFamily: {

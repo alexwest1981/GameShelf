@@ -287,6 +287,9 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter, run against t
 
 ## Known limits
 
+- **A Steam shortcut's `LaunchOptions` are not passed on.** Starting the
+  shortcut's own executable works, but a flag the shortcut carries (`-windowed`,
+  `-dx11`) is only used when Steam itself launches it.
 - **One row per folder.** A repack shipping both `start.n.sh` and `start.e-w.sh`
   shows once, native preferred. A per-folder override is the fix if that ever
   guesses wrong.

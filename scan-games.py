@@ -212,7 +212,7 @@ def read_vdf(data, pos=0):
     return out, pos
 
 
-def scan_shortcuts(home, hidden):
+def scan_shortcuts(opts, home, hidden):
     """Games added to Steam by hand, started through their own executable.
 
     Steam keeps the launchable appid in the entry, so nothing has to be recomputed
@@ -223,6 +223,7 @@ def scan_shortcuts(home, hidden):
     nothing is worse than one that starts the game itself.
     """
     games, gone, seen = [], [], set()
+    engines, compat = engine_overrides(opts), steam_compat(opts)
     for root in (f"{home}/.steam/steam", f"{home}/.local/share/Steam"):
         for path in sorted(glob.glob(f"{root}/userdata/*/config/shortcuts.vdf")):
             real = os.path.realpath(path)
@@ -250,13 +251,20 @@ def scan_shortcuts(home, hidden):
                     # Listing it would be a row that cannot start.
                     gone.append(title)
                     continue
-                games.append({
+                row = {
                     "id": gid,
                     "name": title,
                     "source": "shortcuts",
                     "detail": "Steam shortcut · " + (os.path.basename(exe) or name),
-                    "launch": [WINE_RUN, "--proton", exe] if exe.lower().endswith(".exe") else [exe],
-                })
+                    "launch": [exe],        # a native shortcut runs as it is
+                }
+                if exe.lower().endswith(".exe"):
+                    # A shortcut's default engine is Steam's own pick, read from
+                    # config.vdf; Steam cannot launch the id itself (measured:
+                    # Unknown GameID type), so the build runs the game.
+                    row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                        engines, compat, gid, exe, default="steam")
+                games.append(row)
     return games, gone
 
 
@@ -715,6 +723,133 @@ def running_status(verb, state):
     return verb + "…" + (" " + elapsed_text(time.time() - since) if since else "")
 
 
+# ── Which engine starts a Windows game ──────────────────────────────────────
+# One override per game id, in a file beside the task states. A launcher-wide
+# switch cannot fix the one game that only works the other way round, and a
+# per-game list of exceptions is the same data with more UI on top.
+
+def engines_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "engines.json")
+
+
+def engine_overrides(opts):
+    try:
+        with open(engines_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def set_engine(opts, gid, engine):
+    path = engines_path(opts)
+    engines = engine_overrides(opts)
+    if not engine or engine == "auto":
+        engines.pop(gid, None)      # absent is the default: no file of leftovers
+    else:
+        engines[gid] = engine
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(engines, f, indent=0, sort_keys=True)
+    os.replace(path + ".tmp", path)
+    return engines
+
+
+def vdf_block(text, key):
+    """The inside of `"key" { ... }` in a text VDF file, braces balanced."""
+    m = re.search(r'"%s"\s*\{' % re.escape(key), text)
+    if not m:
+        return ""
+    depth, start = 1, m.end()
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i]
+    return ""
+
+
+def version_key(path):
+    return [int(n) for n in re.findall(r"\d+", os.path.basename(path))] or [0]
+
+
+def proton_dir_for(home, tool):
+    """Steam's compat-tool name ("proton_9", "proton_experimental") -> build dir."""
+    if not tool:
+        return ""
+    builds = []
+    for root in (f"{home}/.local/share/Steam/steamapps/common",
+                 f"{home}/.steam/steam/steamapps/common"):
+        builds += [p for p in glob.glob(f"{root}/Proton*") if os.path.isdir(p)]
+    if not builds:
+        return ""
+    stem = re.sub(r"^proton_?", "", tool.lower())
+    if stem in ("experimental", "hotfix"):
+        want = ("Proton - " + stem.capitalize()).lower()
+        for build in builds:
+            if os.path.basename(build).lower() == want:
+                return build
+        return ""
+    major = re.match(r"(\d+)", stem)
+    if major:
+        cands = [b for b in builds
+                 if os.path.basename(b).startswith("Proton " + major.group(1))]
+        return max(cands, key=version_key) if cands else ""
+    return ""
+
+
+def steam_compat(opts):
+    """What Steam itself picked for an appid: {appid: build directory}.
+
+    Steam keeps one entry per app under CompatToolMapping in config.vdf, and that
+    is the half of "start it the way Steam does" worth copying. The other half —
+    SteamLinuxRuntime, the overlay — is not reproduced, and README says so.
+    """
+    home = home_of(opts)
+    tools = {}
+    for root in (f"{home}/.local/share/Steam", f"{home}/.steam/steam"):
+        try:
+            text = open(f"{root}/config/config.vdf", errors="replace").read()
+        except OSError:
+            continue
+        block = vdf_block(text, "CompatToolMapping")
+        # Each appid entry holds only plain values, so a brace-free body is safe.
+        for appid, body in re.findall(r'"(\d+)"\s*\{([^{}]*)\}', block):
+            name = re.search(r'"name"\s+"([^"]*)"', body)
+            build = proton_dir_for(home, name.group(1) if name else "")
+            if build:
+                tools[appid] = build
+    return tools
+
+
+def engine_row(engines, compat, gid, exe, default="proton", extra=()):
+    """The start argv, the engine it ended up as, and what the user picked.
+
+    auto keeps what the row would do anyway: a bare .exe from a folder runs under
+    Wine, anything this plugin produced runs under Proton. steam asks Steam's own
+    mapping for a shortcut's appid and falls back to Proton when it has nothing —
+    which is where a shortcut's default lands.
+    """
+    choice = (engines.get(gid) or "auto").lower()
+    engine = default if choice == "auto" else choice
+    build = ""
+    if engine == "steam":
+        build = compat.get(gid.split(":", 1)[1]) if gid.startswith("shortcut:") else ""
+        if not build:
+            engine = "proton"       # Steam has no answer for this one
+    if engine == "wine":
+        argv = [WINE_RUN, *extra, exe]
+    elif engine == "steam":
+        # The env prefix is a cheap way to say "this build, not the newest one";
+        # game-wine.sh already honours GAMESHELF_PROTON.
+        argv = ["env", "GAMESHELF_PROTON=" + build, WINE_RUN, "--proton", *extra, exe]
+    else:
+        argv = [WINE_RUN, "--proton", *extra, exe]
+    return argv, engine, choice
+
+
 def failure_status(state, what):
     """'Install failed: <what the installer wrote>' when it said anything."""
     error = (state.get("error") or "").strip()
@@ -754,6 +889,9 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
     that are not - an archive to unpack, an installer to run."""
     games, pending = [], 0
     home = home_of(opts)
+    # Read once per scan, not once per row: a hundred rows must not re-parse
+    # Steam's config a hundred times.
+    engines, compat = engine_overrides(opts), steam_compat(opts)
     for folder in folder_list(opts):
 
         # A download keeps a row of its own: before unpacking it is all that
@@ -801,7 +939,10 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
                                  "delete": [GAME_SETUP, "remove", real, "--delete"]}
                 if starter:
                     known_dirs.add(os.path.dirname(starter))
-                    row["launch"] = [WINE_RUN, "--proton", starter]
+                    # What we unpacked runs under Proton unless the game is told
+                    # otherwise; a bare .exe from a folder is a different row.
+                    row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                        engines, compat, row["id"], starter)
                     row["detail"] = "Unpacked · " + starter.replace(home, "~")
             games.append(row)
 
@@ -833,13 +974,16 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
                     prefix = os.path.realpath(prefix) if prefix else ""
                     for exe in state["games"]:
                         exe = os.path.realpath(exe)
-                        games.append({
-                            "id": "file:" + exe,
+                        gid = "file:" + exe
+                        row = {
+                            "id": gid,
                             "name": title,
                             "source": "folders",
                             "detail": "Installed · " + exe.replace(home, "~"),
-                            "launch": [WINE_RUN, "--proton", "--in", prefix, exe],
-                        })
+                        }
+                        row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                            engines, compat, gid, exe, extra=("--in", prefix))
+                        games.append(row)
                 else:
                     row = {
                         "id": gid, "name": title, "source": "folders",
@@ -863,14 +1007,17 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
             known_dirs.add(os.path.dirname(real))
             name = re.sub(r"[._-]+", " ", _folder_title(os.path.dirname(real))).strip()
             if real.lower().endswith(".exe"):
-                # A bare Windows game: Wine, in a prefix of its own.
-                games.append({
+                # A bare Windows game: Wine, in a prefix of its own — unless the
+                # game is set to run under Proton.
+                row = {
                     "id": gid,
                     "name": name or os.path.basename(real),
                     "source": "folders",
                     "detail": "Wine \u00b7 " + real.replace(home, "~"),
-                    "launch": [WINE_RUN, real],
-                })
+                }
+                row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                    engines, compat, gid, real, default="wine")
+                games.append(row)
                 continue
             # A repack that lost its exec bits in the unpack still starts: a
             # script without +x is given to bash, because the kernel's EACCES is
@@ -1054,7 +1201,7 @@ def scan(opts):
             errors.append(f"steam: {e}")
     if "shortcuts" in sources:
         try:
-            found, gone = scan_shortcuts(home, hidden)
+            found, gone = scan_shortcuts(opts, home, hidden)
             games += found
             if gone:
                 shown = ", ".join(sorted(gone)[:3]) + ("…" if len(gone) > 3 else "")
@@ -1180,13 +1327,29 @@ def selftest():
     # Outside every scanned folder, so the exe itself never becomes a folder row.
     os.makedirs(f"{tmp}/shortcut-exes")
     tiny = f"{tmp}/shortcut-exes/TinyBubbles.exe"
+    nomap = f"{tmp}/shortcut-exes/NoMap.exe"
     open(tiny, "w").write("MZ")
+    open(nomap, "w").write("MZ")
     open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
         {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654},
         {"name": "No appid at all"},   # nothing to launch with: must be skipped
         # A shortcut outlives its file: this one must not become a dead row.
         {"name": "Gone Game.exe", "exe": f"{tmp}/shortcut-exes/Nowhere.exe", "appid": 111222},
+        # One that Steam has no mapping for: the .exe falls back to Proton.
+        {"name": "No Map.exe", "exe": nomap, "appid": 555666},
     ]))
+
+    # Steam's own compat answer, which a shortcut's default follows. config.vdf is
+    # a text VDF, unlike shortcuts.vdf, so it is read as text.
+    common = f"{tmp}/.steam/steam/steamapps/common"
+    os.makedirs(f"{tmp}/.steam/steam/config")
+    os.makedirs(f"{common}/Proton - Experimental")
+    os.makedirs(f"{common}/Proton 10.0")   # a newer build must not win over the map
+    open(f"{tmp}/.steam/steam/config/config.vdf", "w").write(
+        '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+        '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n\t\t\t\t\t"987654"\n\t\t\t\t\t{\n'
+        '\t\t\t\t\t\t"name"\t\t"proton_experimental"\n\t\t\t\t\t\t"config"\t\t""\n'
+        '\t\t\t\t\t\t"priority"\t\t"250"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n')
 
     # Desktop entries: a game, a launcher, a Steam shortcut and a hidden one.
     apps = f"{tmp}/.local/share/applications"
@@ -1234,11 +1397,17 @@ def selftest():
     prefix = subprocess.run(["bash", WINE_RUN, "--prefix", toy], capture_output=True, text=True,
                             env=dict(os.environ, GAMESHELF_WINE_DIR=f"{tmp}/wine")).stdout.strip()
     assert os.path.basename(prefix).startswith("Toys.Shop.Tidy.Up-"), prefix
-    assert out["counts"]["shortcuts"] == 1, "the entry without an appid is not launchable"
+    assert out["counts"]["shortcuts"] == 2, "the entry without an appid is not launchable"
     assert ids["shortcut:987654"]["name"] == "Tiny Bubbles", ids["shortcut:987654"]
-    # The shortcut's own exe is launched, because the Steam URI does not start
-    # these ids (measured); a shortcut whose file is gone is not a row at all.
-    assert ids["shortcut:987654"]["launch"] == [WINE_RUN, "--proton", tiny], ids["shortcut:987654"]
+    # The shortcut's default is Steam's own pick (proton_experimental, mapped in
+    # config.vdf), run by this repo's Proton because Steam cannot launch the id.
+    experimental = f"{common}/Proton - Experimental"
+    assert ids["shortcut:987654"]["launch"] == ["env", "GAMESHELF_PROTON=" + experimental,
+                                                WINE_RUN, "--proton", tiny], ids["shortcut:987654"]
+    assert ids["shortcut:987654"]["engine"] == "steam", ids["shortcut:987654"]
+    # Nothing mapped: a Windows shortcut falls back to the newest Proton build.
+    assert ids["shortcut:555666"]["launch"] == [WINE_RUN, "--proton", nomap], ids["shortcut:555666"]
+    assert ids["shortcut:555666"]["engine"] == "proton", ids["shortcut:555666"]
     assert "shortcut:111222" not in ids, "a shortcut pointing at a missing file is not a row"
     assert any("gone" in e and "Gone Game" in e for e in out["errors"]), out["errors"]
     assert ids["desktop:tiny-game"]["launch"][:2] == ["gio", "launch"], ids["desktop:tiny-game"]
@@ -1388,6 +1557,29 @@ def selftest():
     assert out3["folders"] == [dl, f"{tmp}/Games"], out3["folders"]
     assert out3["schema"] == SCHEMA, out3["schema"]
 
+    # ── Per-game engine ──────────────────────────────────────────────────
+    # One game at a time: a launcher-wide switch cannot fix the one title that
+    # only works the other way round.
+    eng = {"home": tmp, "sources": ["shortcuts", "folders"], "folders": [f"{tmp}/games"],
+           "stateDir": f"{tmp}/eng-test"}
+
+    def eng_get(gid):
+        return {g["id"]: g for g in scan(eng)["games"]}[gid]
+
+    assert eng_get("shortcut:987654")["engineChoice"] == "auto", eng_get("shortcut:987654")
+    set_engine(eng, "shortcut:987654", "wine")
+    got = eng_get("shortcut:987654")
+    assert got["launch"] == [WINE_RUN, tiny] and got["engine"] == "wine", got
+    # A bare .exe the other way round: Wine by default, Proton when asked.
+    assert eng_get("file:" + toy)["launch"] == [WINE_RUN, toy], eng_get("file:" + toy)
+    set_engine(eng, "file:" + toy, "proton")
+    got = eng_get("file:" + toy)
+    assert got["launch"] == [WINE_RUN, "--proton", toy] and got["engine"] == "proton", got
+    # auto is the absence of an entry, not a stored value.
+    set_engine(eng, "shortcut:987654", "auto")
+    assert engine_overrides(eng) == {"file:" + toy: "proton"}, engine_overrides(eng)
+    assert eng_get("shortcut:987654")["engine"] == "steam", "auto is Steam's answer again"
+
     # How long a row has been working, and whether it is still working at all.
     assert elapsed_text(45) == "45s" and elapsed_text(125) == "2m 5s" \
         and elapsed_text(3725) == "1h 02m", "elapsed text"
@@ -1435,6 +1627,15 @@ def main():
     # open never waits for a 16 GB rar.
     # --covers: the out-of-band pass that finds pictures for rows that came from
     # a folder, so a panel open never waits for Steam.
+    if "--engine" in sys.argv:
+        # One game's engine, for the panel's button and for a shell over ssh:
+        #   scan-games.py --engine 'steam:123' wine|proton|steam|auto
+        at = sys.argv.index("--engine")
+        if len(sys.argv) < at + 3:
+            print("usage: --engine <game id> <auto|wine|proton|steam>", file=sys.stderr)
+            return 2
+        print(json.dumps(set_engine(opts, sys.argv[at + 1], sys.argv[at + 2]), sort_keys=True))
+        return 0
     if "--covers" in sys.argv:
         covers_pass(opts)
         return

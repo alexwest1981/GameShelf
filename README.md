@@ -86,7 +86,7 @@ it for good, Escape cancels.
 | Source | Where it reads | How it starts |
 |---|---|---|
 | **Steam** | `appmanifest_*.acf` in every library listed in `libraryfolders.vdf` — other drives included — minus Proton and the Steam Linux Runtimes, which are not games | `steam://rungameid/<appid>` |
-| **Steam shortcuts** | `userdata/<id>/config/shortcuts.vdf`: the non-Steam games you added to Steam by hand | the shortcut's own executable through `bin/game-wine.sh` (Proton for a Windows `.exe`, the file itself otherwise) — Steam's `steam://rungameid/` will not start these ids, measured below |
+| **Steam shortcuts** | `userdata/<id>/config/shortcuts.vdf`: the non-Steam games you added to Steam by hand | the shortcut's own executable through `bin/game-wine.sh`, under the Proton build Steam picked for that shortcut (`CompatToolMapping` in `config.vdf`) — Steam's `steam://rungameid/` will not start these ids, measured below |
 | **Lutris** | `~/.config/lutris/games/*.yml` | `lutris:rungame/<slug>` |
 | **Heroic** | side-loaded apps, Epic (`legendary`) and GOG libraries under `~/.config/heroic/` | the game's own executable, otherwise `heroic://launch/<runner>/<app_name>` |
 | **Desktop** | `.desktop` entries with `Categories=Game` in `~/.local/share/applications`, `/usr/share/applications` and the Flatpak exports. Entries that are a front end for another library (Steam, Lutris, Heroic, Moonlight, Bottles, itch, RetroArch, Prism) are left to the source that owns their games | `gio launch <entry>` |
@@ -135,6 +135,26 @@ cannot start anything is worse than a missing row — and the panel says
 
 The list is built when the panel opens, so a new install shows up without a
 restart. Launching happens detached — the game keeps running if the panel closes.
+
+**Which engine, per game.** A row that starts a Windows `.exe` carries a small
+button showing what will start it: `Wine`, `Proton`, or `Steam` — a shortcut whose
+engine Steam has picked for it. Clicking walks Auto → Proton → Wine and back.
+`Auto` is the row's own default (Wine for a bare `.exe` from a folder, Proton for
+anything GameShelf unpacked or installed), and for a Steam shortcut it is Steam's
+answer, read from `CompatToolMapping` in Steam's `config.vdf` — measured: all
+eight shortcuts on this machine are mapped to `proton_experimental`. Nothing is
+mapped, and a Windows shortcut falls back to the newest Proton build.
+
+The choice is one line in `~/.local/share/gameshelf/engines.json`, so it is also
+one command away — useful over ssh, or when a game dies before the panel does:
+
+```
+python3 scan-games.py --engine 'steam:4020967232' wine     # or proton, auto
+```
+
+Per game rather than one global switch, because a title that only works the other
+way round is a per-game thing, and a global switch plus a list of exceptions is
+that same data with more UI on top.
 
 ## Downloads that are not games yet
 

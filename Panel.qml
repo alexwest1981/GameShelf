@@ -273,6 +273,25 @@ Item {
     else if (game.action) root.act(game)
   }
 
+  // Which engine starts this .exe, and the cycle the row's button walks. A
+  // shortcut's auto is Steam's own mapping (read from config.vdf by the scanner),
+  // so it shows as "Steam" rather than "Auto".
+  function engineLabel(game) {
+    if (!game || game.engine === undefined) return ""
+    if (game.engine === "wine") return "Wine"
+    if (game.engine === "steam") return "Steam"
+    return "Proton"
+  }
+
+  function cycleEngine(game) {
+    if (!game) return
+    var order = ["auto", "proton", "wine"]
+    var next = order[(order.indexOf(String(game.engineChoice || "auto")) + 1) % order.length]
+    root.actionError = ""
+    engineProc.command = ["python3", root.helper, "--engine", game.id, next]
+    engineProc.running = true
+  }
+
   // The row's own button: Unpack, Install <game>, or Remove archive.
   function act(game) {
     if (!game) return
@@ -412,6 +431,21 @@ Item {
     interval: 700
     repeat: false
     onTriggered: root.close()
+  }
+
+  // The engine choice is one line in a file the scanner reads: write it, then
+  // rescan, so the row's argv and its label change together.
+  Process {
+    id: engineProc
+    running: false
+    stderr: StdioCollector { id: engineErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "could not save the engine choice (exit " + exitCode + ")"
+          + (engineErr.text ? ": " + String(engineErr.text).trim() : "")
+      }
+      root.rescan()
+    }
   }
 
   // The one-off pass that lists the archives; it makes the panel rescan, so a
@@ -712,6 +746,20 @@ Item {
                   bordered: true
                   tooltipText: delegateRoot.game ? String(delegateRoot.game.action || "") : ""
                   onClicked: root.act(delegateRoot.game)
+                }
+
+                // Which engine starts this .exe: Wine, Proton, or Steam's own
+                // choice for a shortcut. One per game — a title that only works
+                // one way is a per-game thing.
+                Button {
+                  visible: delegateRoot.game !== null && delegateRoot.game.engine !== undefined
+                  text: root.engineLabel(delegateRoot.game)
+                  foreground: root.themeMuted
+                  bordered: true
+                  tooltipText: delegateRoot.game && delegateRoot.game.engineChoice === "auto"
+                    ? "Auto — currently " + root.engineLabel(delegateRoot.game) + ", click to change"
+                    : "Chosen for this game: " + root.engineLabel(delegateRoot.game) + ", click to change"
+                  onClicked: root.cycleEngine(delegateRoot.game)
                 }
 
                 Button {

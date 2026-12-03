@@ -67,7 +67,7 @@ omarchy bar set io.github.alexwest1981.gameshelf hiddenIds "steam:892970"       
 |---|---|---|
 | `sources` | `steam,shortcuts,lutris,heroic,desktop,folders` | Which launchers to scan, comma separated. |
 | `folders` | `~/Downloads,~/Games` | Folders searched (three levels down) when `folders` is on. |
-| `hiddenIds` | *(empty)* | Ids to hide. Ids are shown in the panel: `steam:892970`, `shortcut:123456`, `heroic:<app_name>`, `desktop:<entry>`, `file:/path/to/game`. |
+| `hiddenIds` | *(empty)* | Ids to hide. Hover a row in the panel to see its id: `steam:892970`, `shortcut:123456`, `heroic:<app_name>`, `desktop:<entry>`, `file:/path/to/game`. |
 
 The panel groups the list by where each game came from, so `sources` is also the
 grouping: turn a launcher off and its section disappears.
@@ -75,7 +75,8 @@ grouping: turn a launcher off and its section disappears.
 With every source on the list is longer than the panel, so there is a filter
 field under the header: type part of a name, a detail or a source and the
 sections narrow to the matches (Escape empties the field, a second Escape closes
-the panel).
+the panel). The keyboard stays in the filter: ↑/↓ picks a row and Enter starts
+it, and with a single match Enter starts that one.
 
 ## What it finds
 
@@ -86,7 +87,7 @@ the panel).
 | **Lutris** | `~/.config/lutris/games/*.yml` | `lutris:rungame/<slug>` |
 | **Heroic** | side-loaded apps, Epic (`legendary`) and GOG libraries under `~/.config/heroic/` | the game's own executable, otherwise `heroic://launch/<runner>/<app_name>` |
 | **Desktop** | `.desktop` entries with `Categories=Game` in `~/.local/share/applications`, `/usr/share/applications` and the Flatpak exports. Entries that are a front end for another library (Steam, Lutris, Heroic, Moonlight, Bottles, itch, RetroArch, Prism) are left to the source that owns their games | `gio launch <entry>` |
-| **Folders** | one starter per folder: the native starter if there is one, then an AppImage, then a bare `.exe` through Wine; helper scripts and crash handlers are skipped, and a folder whose only starter is an installer becomes an **Install** row | the executable itself — a script that lost its exec bit in the unpack goes through `bash` — and an `.exe` through `bin/game-wine.sh` |
+| **Folders** | one starter per folder: the native starter if there is one, then an AppImage, then a bare `.exe` through Wine; helper scripts, checksum files (`.md5`, `.sfv`, `.sha*`) and crash handlers are skipped, and a folder whose only starter is an installer becomes an **Install** row | the executable itself — a script that lost its exec bit in the unpack goes through `bash` — and an `.exe` through `bin/game-wine.sh` |
 | **Archives** | `.rar`, `.zip` and `.7z` in a folder you scan, when the archive holds a starter, minus archives that already have an unpacked folder beside them | **Unpack** to `~/Games` (the game row appears when it is done) |
 | **Installers** | a folder whose only starter is `setup.exe` / `Install.exe` — FitGirl, KaOs, Vanya repacks, a GOG setup | **Install <game>** through Proton, then **Launch** |
 
@@ -229,6 +230,7 @@ unpacked does not inflate the number next to it.
 ## Manual scan and tests
 
 The scanner is a standalone script; the widget and the panel both just run it.
+CI runs all three selftests on every push (`.github/workflows/selftest.yml`).
 
 ```bash
 python3 scan-games.py '{"sources":["steam","heroic","folders"],"folders":["~/Downloads"]}' | python3 -m json.tool
@@ -236,6 +238,7 @@ python3 scan-games.py --classify '{"sources":["folders"],"folders":["~/Downloads
 python3 scan-games.py --selftest   # builds a fixture tree: every source must find its game, and the noise must stay out
 bash bin/game-wine.sh --selftest   # prefix under the configured dir, and --in wins over it
 bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, candidate search
+node tests/panel-keys.mjs          # the panel's arrow keys/Enter, run against the QML text itself
 ```
 
 ## Dependencies

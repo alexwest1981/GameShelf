@@ -1,0 +1,119 @@
+// The panel's keyboard selection, checked without a shell: the expressions are
+// read out of Panel.qml and run here, so this tests the shipped text and not a
+// copy of it. QML has no other test, and the row/cursor mapping is the one place
+// it can go silently wrong (a per-section index looks right and highlights the
+// wrong row).
+import { readFileSync } from "node:fs";
+
+const src = readFileSync(new URL("../Panel.qml", import.meta.url), "utf8");
+
+function block(marker) {
+  const at = src.indexOf(marker);
+  if (at < 0) throw new Error("marker not found: " + marker);
+  const open = src.indexOf("{", at + marker.length - 1);
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(open + 1, i);
+    }
+  }
+  throw new Error("unbalanced block: " + marker);
+}
+
+const bodies = {
+  visibleGames: block("readonly property var visibleGames: {"),
+  rows: block("readonly property var rows: {"),
+  listedGames: block("readonly property var listedGames: {"),
+  moveSelection: block("function moveSelection(delta) {"),
+  launchSelected: block("function launchSelected() {"),
+};
+
+const ListView = { Contain: 0 };
+const state = {
+  // Deliberately not in section order: folders first, steam last.
+  games: [
+    { id: "file:/f/b", name: "Bravo", source: "folders", launch: ["x"] },
+    { id: "file:/f/a", name: "Alpha", source: "folders", launch: ["x"] },
+    { id: "desktop:d", name: "Desk", source: "desktop", launch: ["x"] },
+    { id: "steam:1", name: "Valve One", source: "steam", launch: ["x"] },
+    { id: "steam:2", name: "Valve Two", source: "steam", launch: ["x"] },
+  ],
+  filter: "",
+  selectedIndex: -1,
+  sectionOrder: ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"],
+  sectionLabels: { steam: "Steam", desktop: "Desktop", folders: "Folders" },
+  launched: [],
+};
+state.launch = (g) => state.launched.push(g.name);
+
+const fn = (body, names, values) => new Function(...names, body)(...values);
+const visible = () => fn(bodies.visibleGames, ["filter", "games"], [state.filter, state.games]);
+const rows = () => fn(bodies.rows, ["visibleGames", "sectionOrder", "sectionLabels"],
+  [visible(), state.sectionOrder, state.sectionLabels]);
+const listed = () => fn(bodies.listedGames, ["root"], [state]);
+const move = (d) => fn(bodies.moveSelection, ["root", "ListView", "listView", "delta"],
+  [state, ListView, { positionViewAtIndex() {} }, d]);
+const enter = () => fn(bodies.launchSelected, ["root"], [state]);
+
+// In QML these are properties of root; here they are getters on the stub.
+Object.defineProperty(state, "visibleGames", { get: visible });
+Object.defineProperty(state, "rows", { get: rows });
+Object.defineProperty(state, "listedGames", { get: listed });
+
+const assert = (ok, msg) => { if (!ok) { console.error("FAIL: " + msg); process.exit(1); } };
+
+// 1. `pos` is a global index over the visual (section) order, not a per-section
+//    one, and listedGames is that same order.
+const games = rows().filter((row) => row.game);
+assert(games.length === 5, "five game rows, got " + games.length);
+assert(games.every((row, i) => row.pos === i), "pos runs 0..n-1: " + games.map((g) => g.pos));
+assert(games.map((r) => r.game.name).join(",") === "Valve One,Valve Two,Desk,Bravo,Alpha",
+  "rows follow sectionOrder: " + games.map((r) => r.game.name));
+assert(listed().map((g) => g.name).join(",") === games.map((r) => r.game.name).join(","),
+  "listedGames is the visual order");
+
+// 2. Every cursor position highlights exactly one row, and it is the right one.
+for (let i = 0; i < listed().length; i++) {
+  state.selectedIndex = i;
+  const hit = rows().filter((row) => row.game && row.pos === state.selectedIndex);
+  assert(hit.length === 1 && hit[0].game === listed()[i],
+    "index " + i + " highlights one row: " + JSON.stringify(hit));
+}
+
+// 3. Arrow keys: first Down picks the first game, ends clamp, Up from nothing
+//    picks the last one.
+state.selectedIndex = -1;
+move(1); assert(state.selectedIndex === 0, "down from nothing -> 0, got " + state.selectedIndex);
+move(-1); assert(state.selectedIndex === 0, "up at the top clamps, got " + state.selectedIndex);
+move(9); assert(state.selectedIndex === 4, "down past the end clamps, got " + state.selectedIndex);
+state.selectedIndex = -1;
+move(-1); assert(state.selectedIndex === 4, "up from nothing -> last, got " + state.selectedIndex);
+
+// 4. Enter plays the selected row.
+state.selectedIndex = 2;
+enter();
+assert(state.launched.join(",") === "Desk", "enter plays the selected row: " + state.launched);
+
+// 5. Filter: two matches with no cursor plays nothing, one match plays itself.
+state.filter = "valve";
+state.selectedIndex = -1;
+assert(listed().length === 2, "two valve games, got " + listed().length);
+enter();
+assert(state.launched.length === 1, "no launch with two matches and no selection");
+move(1); enter();
+assert(state.launched[1] === "Valve One", "filtered selection targets the first match: " + state.launched);
+
+state.filter = "alpha";
+state.selectedIndex = -1;
+enter();
+assert(state.launched[2] === "Alpha", "a single match plays on enter: " + state.launched);
+
+state.filter = "nothing matches this";
+state.selectedIndex = -1;
+assert(listed().length === 0, "no rows for no match");
+move(1); assert(state.selectedIndex === -1, "no selection without rows");
+enter(); assert(state.launched.length === 3, "enter does nothing without rows");
+
+console.log("panel keys ok: pos/listed order, highlight, wrap, enter, filter");

@@ -70,7 +70,7 @@ NOT_A_GAME = re.compile(r"steam linux runtime|proton|^steamworks", re.I)
 # patch.sh) that would each become a "game".
 LAUNCHER = re.compile(r"^(start|run|launch|play|game)|\.(AppImage|run)$", re.I)
 SKIP_FILE = re.compile(
-    r"\.(so|dll|py|desktop|txt|md|json|log|bat|zip|7z|tar|gz)$"
+    r"\.(so|dll|py|desktop|txt|md|json|log|bat|zip|7z|tar|gz|md5|sha1|sha256|sfv)$"
     r"|install|setup|uninstall|patch|update|config|fix|readme|actions|library",
     re.I,
 )
@@ -1026,6 +1026,10 @@ def scan(opts):
 def selftest():
     """Fixture tree: every source must find its game and skip the noise."""
     tmp = tempfile.mkdtemp(prefix="gameshelf-")
+    # The fixture is the only home this run may see. A test that inherits the
+    # caller's TMPDIR/HOME fails on the caller, not on the code.
+    os.environ["HOME"] = tmp
+    os.environ["XDG_DATA_HOME"] = os.path.join(tmp, "xdg")
     # Mirror the real layout: the default library is listed in the vdf, and the
     # appmanifests live in <library>/steamapps/.
     os.makedirs(f"{tmp}/.steam/steam/steamapps")
@@ -1054,6 +1058,11 @@ def selftest():
     open(f"{tmp}/games/Guacamelee/files/game-root/Guacamelee.exe", "w").write("MZ")
     open(f"{tmp}/games/Guacamelee/start.n.sh", "w").write("#!/bin/sh\n")
     os.chmod(f"{tmp}/games/Guacamelee/start.n.sh", 0o755)
+    # A checksum receipt beside the game is not a second game, even when the
+    # unpack gives it the exec bit (repacks ship .md5/.sfv next to the files).
+    os.makedirs(f"{tmp}/games/Md5Pack")
+    open(f"{tmp}/games/Md5Pack/start.md5", "w").write("d41d8cd98f00b204e9800998ecf8427e  game.exe\n")
+    os.chmod(f"{tmp}/games/Md5Pack/start.md5", 0o755)
     json.dump({"games": [{"app_name": "abc", "title": "Vampire Crawler", "runner": "sideload",
                           "install": {"executable": f"{tmp}/games/vc/start.sh"}}]},
               open(f"{tmp}/.config/heroic/sideload_apps/library.json", "w"))
@@ -1108,6 +1117,7 @@ def selftest():
     assert "lutris:lutris-demo" in ids, ids
     folders = [g for g in out["games"] if g["source"] == "folders"]
     assert sorted(g["name"] for g in folders) == ["Guacamelee", "OldPack", "Toys Shop Tidy Up"], folders
+    assert not [g for g in folders if "md5" in g["id"].lower()], "a checksum file is not a game"
     # realpath: TMPDIR is a symlinked path on this box and the ids are real paths.
     old = os.path.realpath(f"{tmp}/games/OldPack/start.sh")
     assert ids["file:" + old]["launch"] == ["bash", old], \
@@ -1117,6 +1127,12 @@ def selftest():
     guac = os.path.realpath(f"{tmp}/games/Guacamelee/start.n.sh")
     assert ids["file:" + guac]["launch"] == [guac], \
         "the native starter wins over the .exe deeper in the same repack"
+    # The prefix a game gets climbs past the same container folder the row's
+    # title does, and the two lists live in different languages: assert they
+    # still name the same thing.
+    prefix = subprocess.run(["bash", WINE_RUN, "--prefix", toy], capture_output=True, text=True,
+                            env=dict(os.environ, GAMESHELF_WINE_DIR=f"{tmp}/wine")).stdout.strip()
+    assert os.path.basename(prefix).startswith("Toys.Shop.Tidy.Up-"), prefix
     assert out["counts"]["shortcuts"] == 1, "the entry without an appid is not launchable"
     assert ids["shortcut:987654"]["name"] == "Tiny Bubbles", ids["shortcut:987654"]
     assert ids["shortcut:987654"]["launch"] == ["xdg-open", "steam://rungameid/987654"]

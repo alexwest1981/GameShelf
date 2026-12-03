@@ -77,9 +77,7 @@ exe=$(readlink -f "$1")
 shift
 dir=$(dirname "$exe")
 
-for tool in wine md5sum; do
-    command -v "$tool" >/dev/null 2>&1 || { echo "game-wine.sh: $tool is not installed" >&2; exit 1; }
-done
+command -v md5sum >/dev/null 2>&1 || { echo "game-wine.sh: md5sum is not installed" >&2; exit 1; }
 
 # A repack drops the game into a container folder; name the prefix after the
 # game, not after "game".
@@ -120,6 +118,8 @@ if [ "$mode" = prefix ]; then
     exit 0
 fi
 
+# From here a runtime is needed, but which one depends on the branch: a Proton
+# launch does not need system wine, so each fallback says what is missing itself.
 if [ "$mode" = setup ]; then
     command -v winetricks >/dev/null 2>&1 || { echo "game-wine.sh: winetricks is not installed" >&2; exit 1; }
     if [ "$proton" = 1 ]; then
@@ -144,6 +144,7 @@ if [ "$mode" = setup ]; then
         # use a bare-Wine prefix (no --proton) for that game instead.
         export WINEPREFIX="$data/pfx"
     else
+        command -v wine >/dev/null 2>&1 || { echo "game-wine.sh: wine is not installed" >&2; exit 1; }
         export WINEPREFIX=$data
         [ -d "$WINEPREFIX" ] || wineboot -i >/dev/null 2>&1 || true   # a fresh prefix first
     fi
@@ -175,4 +176,5 @@ if [ "$proton" = 1 ]; then
 fi
 
 export WINEPREFIX=$data
+command -v wine >/dev/null 2>&1 || { echo "game-wine.sh: wine is not installed" >&2; exit 1; }
 exec wine "$exe" "$@"

@@ -103,7 +103,10 @@ BarWidget {
     // String.fromCodePoint because the literal glyph does not survive file tools.
     text: String.fromCodePoint(0xF0B82)
     fontFamily: "JetBrainsMono Nerd Font"
-    foreground: root.gameCount > 0 ? Commons.Color.accent : Commons.Color.muted
+    // A source that failed say so in the colour, not only in the tooltip: the
+    // icon then looks wrong instead of looking empty.
+    foreground: root.scanError !== "" ? Commons.Color.urgent
+                : root.gameCount > 0 ? Commons.Color.accent : Commons.Color.muted
     tooltipText: root.tooltip
     onPressed: function(b) {
       if (!root.bar || !root.bar.shell) return

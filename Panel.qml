@@ -29,7 +29,6 @@ Item {
   // for half a minute). It reports how many downloads are still unclassified,
   // then one background pass answers them and we rescan.
   property int pendingClassify: 0
-  property bool classifyRunning: false
   property bool classifyTried: false
   // Rows with no picture of their own: one out-of-band pass asks Steam, so a
   // panel open never waits on the network.
@@ -73,6 +72,12 @@ Item {
   // The filter narrows what the list shows; sections without a hit drop out
   // by themselves because rows skips empty ones.
   property string filter: ""
+  // Keyboard selection: an index into listedGames (the order the list shows),
+  // -1 is "nothing picked". Hover does not write it — it is keyboard state.
+  property int selectedIndex: -1
+  // What the bar icon counts. A scan that changes it tells the widget to
+  // recount, or the number stays stale until the shell restarts.
+  property int knownLaunchable: -1
   readonly property var visibleGames: {
     var q = filter.trim().toLowerCase()
     if (q === "") return games
@@ -84,12 +89,24 @@ Item {
   // Section header + game rows flattened into one model for a single ListView.
   readonly property var rows: {
     var out = []
+    var pos = 0
     for (var i = 0; i < sectionOrder.length; i++) {
       var key = sectionOrder[i]
       var mine = visibleGames.filter(function(g) { return g.source === key })
       if (mine.length === 0) continue
       out.push({ header: sectionLabels[key], count: mine.length })
-      for (var j = 0; j < mine.length; j++) out.push({ game: mine[j] })
+      for (var j = 0; j < mine.length; j++) out.push({ game: mine[j], pos: pos++ })
+    }
+    return out
+  }
+
+  // The games in the order the rows show them (section order, not the scanner's
+  // alphabetical one). A row's `pos` is an index into this, so the arrow keys and
+  // the highlight always mean the same row.
+  readonly property var listedGames: {
+    var out = []
+    for (var r = 0; r < root.rows.length; r++) {
+      if (root.rows[r].game) out.push(root.rows[r].game)
     }
     return out
   }
@@ -116,6 +133,8 @@ Item {
     // A panel closed while the remove dialog was up would otherwise reopen with
     // that dialog over an empty target and nothing to remove.
     removeConfirm.visible = false
+    selectedIndex = -1
+    filterField.text = ""   // a launcher opens on a fresh search, not last one's
     var opts = defaultOptions()
     try {
       var given = JSON.parse(String(payloadJson || ""))
@@ -135,6 +154,26 @@ Item {
     opened = false
   }
 
+  // The bar counts on its own and only rescans when its settings change: after
+  // an unpack or an install the number next to the icon would stay stale until
+  // the shell restarted, so tell every live widget to recount.
+  function recountBar() {
+    var n = 0
+    for (var i = 0; i < root.games.length; i++) {
+      if (root.games[i].launch && root.games[i].launch.length > 0) n++
+    }
+    if (root.knownLaunchable >= 0 && n !== root.knownLaunchable) root.broadcastRescan()
+    root.knownLaunchable = n
+  }
+
+  function broadcastRescan() {
+    if (!root.bar || typeof root.bar.moduleWidgets !== "function") return
+    var widgets = root.bar.moduleWidgets(root.pluginId)
+    for (var i = 0; i < widgets.length; i++) {
+      if (widgets[i] && typeof widgets[i].rescan === "function") widgets[i].rescan()
+    }
+  }
+
   function applyScan(text) {
     scanning = false
     try {
@@ -149,7 +188,6 @@ Item {
       // start the pass again on every scan, forever.
       if (root.pendingClassify > 0 && !root.classifyTried) {
         root.classifyTried = true
-        root.classifyRunning = true
         classifyProc.command = ["python3", root.helper, "--classify", root.optionsJson]
         classifyProc.running = true
       }
@@ -159,6 +197,7 @@ Item {
         coversProc.command = ["python3", root.helper, "--covers", root.optionsJson]
         coversProc.running = true
       }
+      root.recountBar()
     } catch (e) {
       root.scanError = "scan produced no JSON"
     }
@@ -177,6 +216,27 @@ Item {
     // Detached: Steam/Heroic/Lutris are started through their URI handler, a
     // folder game is its own executable. Nothing here may die with the panel.
     Quickshell.execDetached(game.launch)
+  }
+
+  // The arrow keys walk the games, never the section headers, and wrap at the
+  // ends the way the rest of the shell does.
+  function moveSelection(delta) {
+    var count = root.listedGames.length
+    if (count === 0) { root.selectedIndex = -1; return }
+    if (root.selectedIndex < 0) root.selectedIndex = delta > 0 ? 0 : count - 1
+    else root.selectedIndex = Math.max(0, Math.min(count - 1, root.selectedIndex + delta))
+    var game = root.listedGames[root.selectedIndex]
+    for (var r = 0; r < root.rows.length; r++) {
+      if (root.rows[r].game === game) { listView.positionViewAtIndex(r, ListView.Contain); break }
+    }
+  }
+
+  // Enter plays the selected row; with a single match there is nothing to pick
+  // first, so it plays that one.
+  function launchSelected() {
+    var game = root.listedGames[root.selectedIndex]
+    if (!game && root.listedGames.length === 1) game = root.listedGames[0]
+    if (game) root.launch(game)
   }
 
   // The row's own button: Unpack, Install <game>, or Remove archive.
@@ -300,7 +360,6 @@ Item {
     id: classifyProc
     running: false
     onExited: function(exitCode) {
-      root.classifyRunning = false
       root.rescan()
     }
   }
@@ -342,7 +401,8 @@ Item {
 
     onVisibleChanged: {
       if (visible) {
-        Qt.callLater(function() { content.forceActiveFocus() })
+        // The filter has the keyboard: the panel exists to be typed into.
+        Qt.callLater(function() { filterField.forceActiveFocus() })
         return
       }
       if (root.opened) root.close()
@@ -431,9 +491,15 @@ Item {
           id: filterField
           Layout.fillWidth: true
           placeholderText: "Type to filter " + root.games.length + " games"
-          onTextChanged: root.filter = text
-          // Escape empties the field first, and only then closes the panel.
+          onTextChanged: { root.filter = text; root.selectedIndex = -1 }
+          Keys.onUpPressed: root.moveSelection(-1)
+          Keys.onDownPressed: root.moveSelection(1)
+          Keys.onReturnPressed: root.launchSelected()
+          Keys.onEnterPressed: root.launchSelected()
+          // Escape empties the field first, and only then closes the panel — but
+          // while the remove dialog is up the press belongs to that dialog.
           Keys.onEscapePressed: function(event) {
+            if (removeConfirm.visible) { event.accepted = false; return }
             if (text !== "") { text = ""; event.accepted = true }
             else event.accepted = false
           }
@@ -467,6 +533,7 @@ Item {
             width: listView.width
             readonly property bool isHeader: modelData !== undefined && modelData.header !== undefined
             readonly property var game: (modelData && modelData.game) ? modelData.game : null
+            readonly property bool selected: delegateRoot.game !== null && modelData.pos === root.selectedIndex
             implicitHeight: isHeader ? headerLabel.implicitHeight + Style.space(6) : rowCard.height
 
             Text {
@@ -487,13 +554,20 @@ Item {
               width: parent.width
               height: Math.max(56, rowLayout.implicitHeight + Style.space(12))
               radius: Style.cornerRadius
-              color: rowHover.hovered
+              color: (rowHover.hovered || delegateRoot.selected)
                 ? Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.07)
                 : root.surfaceBg
-              border.color: root.lineColor
+              border.color: delegateRoot.selected ? root.themeAccent : root.lineColor
               border.width: 1
 
               HoverHandler { id: rowHover }
+
+              // The id is what hiddenIds takes, and nothing else in the panel
+              // shows it; the hover is where it costs no layout.
+              PanelToolTip {
+                visible: rowHover.hovered && delegateRoot.game !== null
+                text: delegateRoot.game ? String(delegateRoot.game.id) : ""
+              }
 
               RowLayout {
                 id: rowLayout

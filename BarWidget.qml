@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // GameShelf bar widget: one icon for every game installed on this machine.
@@ -89,7 +90,7 @@ BarWidget {
     // String.fromCodePoint because the literal glyph does not survive file tools.
     text: String.fromCodePoint(0xF0B82)
     fontFamily: "JetBrainsMono Nerd Font"
-    foreground: root.gameCount > 0 ? Color.accent : Color.muted
+    foreground: root.gameCount > 0 ? Commons.Color.accent : Commons.Color.muted
     tooltipText: root.tooltip
     onPressed: function(b) {
       if (!root.bar || !root.bar.shell) return

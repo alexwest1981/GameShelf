@@ -24,6 +24,14 @@ Item {
   property var games: []
   property bool scanning: false
   property string scanError: ""
+  // What the panel was asked to do and could not (a launch, a background pass).
+  // Kept apart from scanError, which every scan replaces.
+  property string actionError: ""
+  readonly property string shownError: scanError !== "" ? scanError : actionError
+  property string launchName: ""
+  // Bumped whenever the scanner's JSON shape changes in a way this panel would
+  // misread; the scanner sends its own and a mismatch is said out loud.
+  readonly property int helperSchema: 2
 
   // A scan never lists an archive itself (a cold 16 GB rar would hold the panel
   // for half a minute). It reports how many downloads are still unclassified,
@@ -133,6 +141,7 @@ Item {
     // A panel closed while the remove dialog was up would otherwise reopen with
     // that dialog over an empty target and nothing to remove.
     removeConfirm.visible = false
+    actionError = ""
     selectedIndex = -1
     filterField.text = ""   // a launcher opens on a fresh search, not last one's
     var opts = defaultOptions()
@@ -180,6 +189,14 @@ Item {
       var data = JSON.parse(String(text).trim())
       root.games = data.games || []
       root.scanError = (data.errors && data.errors.length > 0) ? data.errors.join("; ") : ""
+      // A panel and a scanner from different versions misread each other's
+      // fields; saying so beats showing whatever happens to line up. An older
+      // scanner sends no schema at all, which is not a claim of a mismatch.
+      if (data.schema !== undefined && data.schema !== root.helperSchema) {
+        root.scanError = (root.scanError ? root.scanError + "; " : "")
+          + "scanner speaks " + data.schema + ", this panel speaks " + root.helperSchema
+          + " — run install.sh, then omarchy restart shell"
+      }
       // What was actually walked, expanded: one source for the chips, so an
       // unset setting and a set one show the same list.
       if (data.folders) root.foldersList = data.folders
@@ -212,10 +229,22 @@ Item {
 
   function launch(game) {
     if (!game || !game.launch || game.launch.length === 0) return
-    root.close()
-    // Detached: Steam/Heroic/Lutris are started through their URI handler, a
-    // folder game is its own executable. Nothing here may die with the panel.
-    Quickshell.execDetached(game.launch)
+    // Steam/Heroic/Lutris go through a URI handler: it is short-lived, and it is
+    // the path where "nothing happened" is the whole failure mode. A folder game
+    // is its own process and outlives the panel, so it is detached unwatched —
+    // collecting its output for hours would be a leak, not a feature.
+    var uri = game.launch.length >= 2
+      && (game.launch[0] === "xdg-open" || game.launch[0] === "gio")
+    if (!uri) {
+      root.close()
+      Quickshell.execDetached(game.launch)
+      return
+    }
+    root.actionError = ""
+    launchName = game.name
+    launchProc.command = game.launch
+    launchProc.running = true
+    launchSettle.restart()      // a handler that works is done in milliseconds
   }
 
   // The arrow keys walk the games, never the section headers, and wrap at the
@@ -236,7 +265,12 @@ Item {
   function launchSelected() {
     var game = root.listedGames[root.selectedIndex]
     if (!game && root.listedGames.length === 1) game = root.listedGames[0]
-    if (game) root.launch(game)
+    if (!game) return
+    // Enter plays a game and presses the row's own button on everything else
+    // (Unpack, Install, Remove archive): the keys reach the whole list, not just
+    // its playable half.
+    if (game.launch && game.launch.length > 0) root.launch(game)
+    else if (game.action) root.act(game)
   }
 
   // The row's own button: Unpack, Install <game>, or Remove archive.
@@ -258,6 +292,9 @@ Item {
     var target = root.removeTarget
     root.removeTarget = null
     removeConfirm.visible = false
+    // The dialog had the keyboard; give it back, or typing after a cancel goes
+    // nowhere.
+    Qt.callLater(function() { filterField.forceActiveFocus() })
     if (mode === "cancel" || !target || !target.remove) return
     var argv = (mode === "delete") ? target.remove.delete : target.remove.trash
     if (argv && argv.length > 0) Quickshell.execDetached(argv)
@@ -354,12 +391,40 @@ Item {
     }
   }
 
+  // A URI handler that refuses (no steam:// owner, a broken gio) says so on
+  // stderr; without this the panel closed and nothing at all happened.
+  Process {
+    id: launchProc
+    running: false
+    stderr: StdioCollector { id: launchErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      launchSettle.stop()
+      if (exitCode === 0) { root.close(); return }
+      root.actionError = "could not start " + root.launchName + " (exit " + exitCode + ")"
+        + (launchErr.text ? ": " + String(launchErr.text).trim() : "")
+    }
+  }
+
+  // A handler hands off and exits at once; one still running after this is the
+  // game itself (Hermic, Steam's shim), which started fine.
+  Timer {
+    id: launchSettle
+    interval: 700
+    repeat: false
+    onTriggered: root.close()
+  }
+
   // The one-off pass that lists the archives; it makes the panel rescan, so a
   // new download turns into a row without the panel ever waiting for it.
   Process {
     id: classifyProc
     running: false
+    stderr: StdioCollector { id: classifyErr; waitForEnd: true }
     onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the archive pass failed (exit " + exitCode + ")"
+          + (classifyErr.text ? ": " + String(classifyErr.text).trim() : "")
+      }
       root.rescan()
     }
   }
@@ -369,7 +434,12 @@ Item {
   Process {
     id: coversProc
     running: false
+    stderr: StdioCollector { id: coversErr; waitForEnd: true }
     onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the cover pass failed (exit " + exitCode + ")"
+          + (coversErr.text ? ": " + String(coversErr.text).trim() : "")
+      }
       root.rescan()
     }
   }
@@ -507,8 +577,8 @@ Item {
 
         Text {
           Layout.fillWidth: true
-          visible: root.scanError !== ""
-          text: root.scanError
+          visible: root.shownError !== ""
+          text: root.shownError
           color: root.themeUrgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -765,6 +835,14 @@ Item {
         visible: false
         anchors.fill: parent
         color: Qt.rgba(0, 0, 0, 0.45)
+        // The dialog owns the keyboard while it is up: Enter takes the
+        // recoverable path, Delete the permanent one, Escape nothing.
+        focus: visible
+        onVisibleChanged: if (visible) forceActiveFocus()
+        Keys.onEscapePressed: root.confirmRemove("cancel")
+        Keys.onReturnPressed: root.confirmRemove("trash")
+        Keys.onEnterPressed: root.confirmRemove("trash")
+        Keys.onDeletePressed: root.confirmRemove("delete")
 
         Rectangle {
           anchors.centerIn: parent
@@ -792,7 +870,7 @@ Item {
             }
             Text {
               Layout.fillWidth: true
-              text: "The unpacked game stays; only the download is removed."
+              text: "The unpacked game stays; only the download is removed. Enter takes the trash, Del deletes."
               color: root.themeMuted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption

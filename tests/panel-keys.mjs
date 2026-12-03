@@ -45,8 +45,10 @@ const state = {
   sectionOrder: ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"],
   sectionLabels: { steam: "Steam", desktop: "Desktop", folders: "Folders" },
   launched: [],
+  acted: [],
 };
 state.launch = (g) => state.launched.push(g.name);
+state.act = (g) => state.acted.push(g.name);
 
 const fn = (body, names, values) => new Function(...names, body)(...values);
 const visible = () => fn(bodies.visibleGames, ["filter", "games"], [state.filter, state.games]);
@@ -116,4 +118,17 @@ assert(listed().length === 0, "no rows for no match");
 move(1); assert(state.selectedIndex === -1, "no selection without rows");
 enter(); assert(state.launched.length === 3, "enter does nothing without rows");
 
-console.log("panel keys ok: pos/listed order, highlight, wrap, enter, filter");
+// 6. Enter presses the row's own button on a row that has nothing to play
+//    (Unpack, Install, Remove archive) instead of doing nothing.
+state.filter = "";
+const pack = { id: "file:/f/pack", name: "Pack", source: "folders", launch: [],
+               action: "Unpack", run: ["x"] };
+state.games.push(pack);
+state.selectedIndex = listed().indexOf(pack);
+assert(state.selectedIndex >= 0, "the action row is listed");
+enter();
+assert(state.acted.join(",") === "Pack", "enter presses the row's button: " + state.acted);
+assert(state.launched.length === 3, "an action row does not launch anything");
+state.games.pop();
+
+console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter");

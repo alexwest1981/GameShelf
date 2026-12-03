@@ -53,6 +53,10 @@ DEPTH = 3  # how deep below a configured folder we look for a game launcher
 # one answers a scan whose options carry no key at all.
 DEFAULT_FOLDERS = ["~/Downloads", "~/Games"]
 
+# Bumped when the JSON shape changes in a way a panel built for the old one
+# would misread. The panel compares it and says so instead of showing nonsense.
+SCHEMA = 2
+
 SOURCE_LABELS = {
     "steam": "Steam",
     "shortcuts": "Steam shortcuts",
@@ -575,7 +579,18 @@ def folder_list(opts):
         folders = DEFAULT_FOLDERS
     if isinstance(folders, str):
         folders = folders.split(",")
-    return [os.path.expanduser(str(f).strip()) for f in folders if str(f).strip()]
+    home = home_of(opts)   # `home` is the test hook: ~ must not mean the real one
+    out = []
+    for f in folders:
+        f = str(f).strip()
+        if not f:
+            continue
+        if f == "~":
+            f = home
+        elif f.startswith("~/"):
+            f = os.path.join(home, f[2:])
+        out.append(os.path.expanduser(f))
+    return out
 
 
 def classify_archives(opts):
@@ -632,17 +647,57 @@ STALE_AFTER = 2 * 3600  # a helper killed mid-run leaves state=running behind;
                         # past this the row offers a retry instead of "Installing…"
 
 
+def state_int(state, key):
+    try:
+        return int(state.get(key) or 0)
+    except ValueError:
+        return 0
+
+
+def elapsed_text(seconds):
+    """'45s', '4m 12s', '1h 02m' — how long a row has been working."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "%ds" % seconds
+    if seconds < 3600:
+        return "%dm %ds" % (seconds // 60, seconds % 60)
+    return "%dh %02dm" % (seconds // 3600, (seconds % 3600) // 60)
+
+
+def helper_alive(pid):
+    """Does this pid still belong to the helper that wrote the state?
+
+    The cmdline check is what makes a reused pid harmless.
+    """
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            return b"game-setup.sh" in f.read()
+    except OSError:
+        return False
+
+
 def is_stale(state):
-    """Only a running task can go stale: a finished one carries no timer."""
+    """Only a running task can go stale: a finished one carries no timer.
+
+    A task whose helper is still alive is not stale, however long it takes: a
+    16 GB unpack on a slow disk outlives any fixed timeout, and offering a retry
+    then starts a second extraction into the same folder.
+    """
     if state.get("state") != "running":
         return False
-    try:
-        since = int(state.get("since") or 0)
-    except ValueError:
+    pid = state_int(state, "pid")
+    if pid and helper_alive(pid):
         return False
+    since = state_int(state, "since")
     # A file from before `since` existed is not evidence of a kill: only a
     # timestamped run that is old is.
     return since > 0 and time.time() - since > STALE_AFTER
+
+
+def running_status(verb, state):
+    """'Unpacking… 4m 12s': a big archive says nothing at all for ten minutes."""
+    since = state_int(state, "since")
+    return verb + "…" + (" " + elapsed_text(time.time() - since) if since else "")
 
 
 def failure_status(state, what):
@@ -716,7 +771,7 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
             }
             if state.get("state") == "running" and not is_stale(state):
                 row["state"] = "running"
-                row["status"] = "Unpacking…"
+                row["status"] = running_status("Unpacking", state)
             elif state.get("state") == "failed" or is_stale(state):
                 row["state"] = "failed"
                 row["status"] = (failure_status(state, "Unpack") if state.get("error")
@@ -753,7 +808,7 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
                         "detail": "Installing · " + real.replace(home, "~"),
                         "launch": [], "action": "Install " + title,
                         "run": [GAME_SETUP, "install", real],
-                        "state": "running", "status": "Installing…",
+                        "state": "running", "status": running_status("Installing", state),
                     })
                 elif state.get("games"):
                     # The state carries the paths the helper found, unresolved;
@@ -951,12 +1006,30 @@ def covers_pass(opts):
     return done
 
 
+class HiddenIds(set):
+    """The ids a run was told to hide, remembering which of them matched.
+
+    An id that hides nothing is a typo, and silence makes it look like the
+    setting worked. Every `gid in hidden` site needs no change for this.
+    """
+
+    def __init__(self, ids=()):
+        set.__init__(self, ids)
+        self.matched = set()
+
+    def __contains__(self, item):
+        if set.__contains__(self, item):
+            self.matched.add(item)
+            return True
+        return False
+
+
 def scan(opts):
     home = home_of(opts)
     sources = opts.get("sources") or list(SOURCE_LABELS)
     if isinstance(sources, str):
         sources = [s.strip() for s in sources.split(",")]
-    hidden = set(opts.get("hidden") or [])
+    hidden = HiddenIds(opts.get("hidden") or [])
     errors, games = [], []
 
     if "steam" in sources:
@@ -1016,7 +1089,9 @@ def scan(opts):
     counts = {}
     for g in games:
         counts[g["source"]] = counts.get(g["source"], 0) + 1
-    return {"games": games, "counts": counts, "errors": errors,
+    for gid in sorted(set(hidden) - hidden.matched):
+        errors.append("hidden id matched nothing: " + gid)
+    return {"schema": SCHEMA, "games": games, "counts": counts, "errors": errors,
             "folders": folder_list(opts),
             "pendingClassification": pending_archives, "pendingCovers": len(missing)}
 
@@ -1252,7 +1327,7 @@ def selftest():
     stuck = ids3["file:" + os.path.realpath(f"{dl}/Stuck.Install/setup.exe")]
     assert stuck["state"] == "failed" and "interrupted" in stuck["status"], stuck
     fresh = ids3["file:" + os.path.realpath(f"{dl}/Fresh.Install/setup.exe")]
-    assert fresh["state"] == "running" and fresh["status"] == "Installing…", fresh
+    assert fresh["state"] == "running" and fresh["status"].startswith("Installing…"), fresh
     border = ids3["file:" + os.path.realpath(f"{tmp}/pfx/drive_c/Games/Borderlands/game/Borderlands4.exe")]
     assert border["name"] == "Borderlands 4", border
     assert border["launch"] == [WINE_RUN, "--proton", "--in", os.path.realpath(f"{tmp}/pfx"),
@@ -1266,13 +1341,53 @@ def selftest():
         "the folder row still lists the unpacked twin"
 
     out2 = scan({"home": tmp, "sources": ["steam"], "folders": [f"{tmp}/games"],
-                 "hidden": ["steam:123"]})
+                 "hidden": ["steam:123", "steam:999999"]})
     assert out2["games"] == [], out2
+    # An id that hides nothing is a typo: saying so is the only way a hidden
+    # setting stops looking like it worked.
+    assert any("steam:999999" in e for e in out2["errors"]), out2["errors"]
+    assert not any("steam:123" in e for e in out2["errors"]), out2["errors"]
     # The default folder list answers only a scan that carries no `folders` at
     # all: a list the panel emptied is a choice and must stay empty.
     assert folder_list({}) == [os.path.expanduser(f) for f in DEFAULT_FOLDERS], folder_list({})
     assert folder_list({"folders": []}) == [] and folder_list({"folders": ""}) == [], "an emptied list is not replaced"
+    # ~ must follow the caller's home, not the process's: otherwise the `home`
+    # test hook lies and any embedding scans the real home folder.
+    assert folder_list({"home": tmp, "folders": ["~/Games", "~"]}) == [f"{tmp}/Games", tmp], \
+        folder_list({"home": tmp, "folders": ["~/Games", "~"]})
     assert out3["folders"] == [dl, f"{tmp}/Games"], out3["folders"]
+    assert out3["schema"] == SCHEMA, out3["schema"]
+
+    # How long a row has been working, and whether it is still working at all.
+    assert elapsed_text(45) == "45s" and elapsed_text(125) == "2m 5s" \
+        and elapsed_text(3725) == "1h 02m", "elapsed text"
+    # A script run by its shebang, exactly like the real helper: `/bin/sh
+    # <path>/game-setup.sh unpack` keeps the name in cmdline. (A `sh -c` stub does
+    # not — dash execs a single command and the name disappears, measured.)
+    fake_helper = os.path.join(tmp, "bin", "game-setup.sh")
+    os.makedirs(os.path.dirname(fake_helper), exist_ok=True)
+    open(fake_helper, "w").write("#!/bin/sh\nsleep 30\n")
+    os.chmod(fake_helper, 0o755)
+    helper = subprocess.Popen([fake_helper, "unpack"])
+    try:
+        # The child is between fork and exec for a moment; wait for its cmdline.
+        for _ in range(50):
+            if helper_alive(helper.pid):
+                break
+            time.sleep(0.02)
+        # A live helper is not stale however old the timestamp is; a retry there
+        # would extract the same archive a second time.
+        assert not is_stale({"state": "running", "since": 1, "pid": helper.pid}), \
+            "a live helper is not stale"
+    finally:
+        helper.kill()
+        helper.wait()
+    assert is_stale({"state": "running", "since": 1, "pid": helper.pid}), \
+        "a dead helper goes stale"
+    assert is_stale({"state": "running", "since": 1}), \
+        "a task with no pid falls back to the age rule: old means stale"
+    assert not is_stale({"state": "running", "since": time.time()}), \
+        "a task that just started is not stale"
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 
 

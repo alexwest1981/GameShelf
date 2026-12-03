@@ -32,8 +32,11 @@ write_state() {  # write_state <state> <kind> <title> [extra key=value...]
     state=$1; kind=$2; title=$3; shift 3
     mkdir -p "$STATE_DIR"
     {
-        printf 'state=%s\nkind=%s\ntitle=%s\ntask=%s\nsince=%s\n' \
-            "$state" "$kind" "$title" "$task" "$(date +%s)"
+        # `pid` lets the panel tell a long run from a killed one: a 16 GB unpack
+        # outlives any fixed timeout, and a retry offered too early unpacks a
+        # second copy into the same folder.
+        printf 'state=%s\nkind=%s\ntitle=%s\ntask=%s\nsince=%s\npid=%s\n' \
+            "$state" "$kind" "$title" "$task" "$(date +%s)" "$$"
         for line in "$@"; do printf '%s\n' "$line"; done
     } > "$state_file.tmp"
     mv "$state_file.tmp" "$state_file"
@@ -222,6 +225,15 @@ selftest() {
     GAMESHELF_QUIET=1
     XDG_DATA_HOME="$tmp/xdg"          # gio trash writes here, not in the real home
     export GAMESHELF_QUIET XDG_DATA_HOME
+
+    # A running task names the helper working on it: the panel tells a slow
+    # unpack from a killed one by that pid instead of offering a second
+    # extraction into the same folder.
+    task=$tmp/Pid.Probe.rar; state_file="$STATE_DIR/$(printf '%s' "$task" | md5sum | cut -c1-16).state"
+    write_state running unpack "Pid Probe" "dest=$tmp/Games"
+    grep -qx "pid=$$" "$state_file" || { echo "selftest FAILED: a running state has no pid"; exit 1; }
+    grep -qx 'state=running' "$state_file" || { echo "selftest FAILED: write_state lost the state"; exit 1; }
+    rm -f "$state_file"
 
     python3 - "$tmp/My.Game.zip" <<'PY'
 import sys, zipfile

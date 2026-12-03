@@ -67,7 +67,7 @@ omarchy bar set io.github.alexwest1981.gameshelf hiddenIds "steam:892970"       
 |---|---|---|
 | `sources` | `steam,shortcuts,lutris,heroic,desktop,folders` | Which launchers to scan, comma separated. |
 | `folders` | `~/Downloads,~/Games` | Folders searched (three levels down) when `folders` is on. |
-| `hiddenIds` | *(empty)* | Ids to hide. Hover a row in the panel to see its id: `steam:892970`, `shortcut:123456`, `heroic:<app_name>`, `desktop:<entry>`, `file:/path/to/game`. |
+| `hiddenIds` | *(empty)* | Ids to hide. Hover a row in the panel to see its id: `steam:892970`, `shortcut:123456`, `heroic:<app_name>`, `desktop:<entry>`, `file:/path/to/game`. An id that matches nothing is reported in the panel — a typo looked exactly like a setting that worked. |
 
 The panel groups the list by where each game came from, so `sources` is also the
 grouping: turn a launcher off and its section disappears.
@@ -75,8 +75,11 @@ grouping: turn a launcher off and its section disappears.
 With every source on the list is longer than the panel, so there is a filter
 field under the header: type part of a name, a detail or a source and the
 sections narrow to the matches (Escape empties the field, a second Escape closes
-the panel). The keyboard stays in the filter: ↑/↓ picks a row and Enter starts
-it, and with a single match Enter starts that one.
+the panel). The keyboard stays in the filter: ↑/↓ picks a row and Enter presses
+the row's own button — it starts a game, and unpacks, installs or offers to remove
+the download on a row whose only button is that. With a single match Enter takes
+that one. In the remove dialog Enter sends the archive to the trash, `Del` deletes
+it for good, Escape cancels.
 
 ## What it finds
 
@@ -100,15 +103,21 @@ uninstall. Point `GAMESHELF_WINE_DIR` somewhere else to move them.
 
 A bare `.exe` row — a repack you already unpacked by hand — starts through system
 Wine. Anything GameShelf itself produced (an unpacked archive, an installed game)
-starts through the Proton build Steam has installed, and falls back to system Wine
-when there is none. A `winetricks` tweak (`bin/game-wine.sh --setup`) follows the
-same split: bare Wine for a bare-Wine prefix, Proton's own wine for a Proton one.
-A game with anti-cheat still belongs in Steam — add it there as a non-Steam game,
-which is what the `Steam shortcuts` source above is for.
+starts through the newest numbered Proton build Steam has installed
+(`Proton 10.0` before `Proton 9.0`, and a numbered build before
+`Proton - Experimental`, which tracks Steam's daily changes), and falls back to
+system Wine when there is none. `GAMESHELF_PROTON` overrides the pick. A
+`winetricks` tweak (`bin/game-wine.sh --setup`) follows the same split: bare Wine
+for a bare-Wine prefix, Proton's own wine for a Proton one. A game with anti-cheat
+still belongs in Steam — add it there as a non-Steam game, which is what the
+`Steam shortcuts` source above is for.
 
 Steam, Lutris and Heroic each register a URI handler on a normal install, so
 everything GameShelf does not own is started through `xdg-open`. One code path,
-no per-launcher quoting, and no guessed command-line arguments.
+no per-launcher quoting, and no guessed command-line arguments. That handler is
+watched for ~700 ms: if it exits non-zero (no owner for `steam://`, a broken
+`gio`) the panel stays open and says so instead of vanishing and leaving you to
+wonder. A game's own process is detached unwatched — it outlives the panel.
 
 The list is built when the panel opens, so a new install shows up without a
 restart. Launching happens detached — the game keeps running if the panel closes.
@@ -123,11 +132,12 @@ its own button instead of something you unpack by hand first:
 | `Some.Game.rar` / `.zip` / `.7z` with a game inside | **Unpack** | unpacks into `~/Games/Some.Game` (`~/Games` is created if missing) |
 | `setup.exe` / `Install.exe` — FitGirl, KaOs, Vanya, a GOG setup | **Install Some Game** | runs the installer once, through Proton, in a prefix of its own |
 
-While the work runs the row says `Unpacking…` or `Installing…` and its button is
-greyed out. When it finishes the same row grows a working **Launch**, and its own
-button becomes **Remove archive** — which asks once whether the download should go
-to the trash (recoverable) or be deleted for good. The unpacked game is never
-touched by either answer.
+While the work runs the row says `Unpacking… 4m 12s` or `Installing… 1m 03s` —
+the time is the part that tells a slow extraction from a dead one — and its
+button is greyed out. When it finishes the same row grows a working **Launch**,
+and its own button becomes **Remove archive** — which asks once whether the
+download should go to the trash (recoverable) or be deleted for good. The
+unpacked game is never touched by either answer.
 
 - **Where it lands.** Unpacking goes to `~/Games` (`GAMESHELF_GAMES_DIR` moves it),
   which is in the default folder list, so the game keeps showing up after the row
@@ -220,7 +230,7 @@ Four variables, all optional — the defaults are what the panel uses:
 |---|---|---|
 | `GAMESHELF_GAMES_DIR` | `~/Games` | where **Unpack** puts a game |
 | `GAMESHELF_WINE_DIR` | `~/.local/share/gameshelf/wine` | the per-game Wine/Proton prefixes |
-| `GAMESHELF_PROTON` | *(first installed build)* | which Proton to run instead of `~/.local/share/Steam/steamapps/common/Proton*` |
+| `GAMESHELF_PROTON` | *(newest numbered build)* | which Proton to run instead of the newest `~/.local/share/Steam/steamapps/common/Proton <version>` |
 | `GAMESHELF_STATE_DIR` | `~/.local/share/gameshelf/tasks` | the one-file-per-task state the panel reads, and the archive cache beside it |
 | `GAMESHELF_PROTON_LOG` | *(off)* | set to `1` and Proton keeps its own log per launch under `~/.local/share/gameshelf/proton-logs` — the only thing that says anything about a game that hangs |
 

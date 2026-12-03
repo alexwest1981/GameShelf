@@ -83,7 +83,8 @@ SKIP_FILE = re.compile(
 NOT_THE_GAME = re.compile(
     r"unitycrashhandler|crashhandler|crashreport|errorreport|blizzarderror|unins"
     r"|vcredist|vc_redist|dxsetup|dxwebsetup|oalinst|dotnetfx|prereq|redist"
-    r"|setup|install|updater|notification_helper|steamclient_loader",
+    r"|setup|install|updater|notification_helper|steamclient_loader"
+    r"|quicksfv|quicksfw|md5sum|hashcheck",   # the repack's own checksum tools
     re.I,
 )
 # Folders a repack drops the game into; the title comes from further up.
@@ -1386,6 +1387,10 @@ def selftest():
     os.makedirs(f"{tmp}/games/Md5Pack")
     open(f"{tmp}/games/Md5Pack/start.md5", "w").write("d41d8cd98f00b204e9800998ecf8427e  game.exe\n")
     os.chmod(f"{tmp}/games/Md5Pack/start.md5", 0o755)
+    # A repack ships its own checksum tool too: an .exe, so only its name says it
+    # is not the game you came for.
+    os.makedirs(f"{tmp}/games/Md5Pack/MD5")
+    open(f"{tmp}/games/Md5Pack/MD5/QuickSFV.EXE", "w").write("MZ")
     json.dump({"games": [{"app_name": "abc", "title": "Vampire Crawler", "runner": "sideload",
                           "install": {"executable": f"{tmp}/games/vc/start.sh"}}]},
               open(f"{tmp}/.config/heroic/sideload_apps/library.json", "w"))
@@ -1474,6 +1479,8 @@ def selftest():
     folders = [g for g in out["games"] if g["source"] == "folders"]
     assert sorted(g["name"] for g in folders) == ["Guacamelee", "OldPack", "Toys Shop Tidy Up"], folders
     assert not [g for g in folders if "md5" in g["id"].lower()], "a checksum file is not a game"
+    # QuickSFV.EXE is an .exe, so the extension cannot say it: the name has to.
+    assert not [g for g in folders if g["name"] == "MD5"], "the repack's checksum tool is not a game"
     # realpath: TMPDIR is a symlinked path on this box and the ids are real paths.
     old = os.path.realpath(f"{tmp}/games/OldPack/start.sh")
     assert ids["file:" + old]["launch"] == ["bash", old], \

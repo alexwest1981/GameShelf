@@ -41,6 +41,7 @@ const state = {
     { id: "steam:2", name: "Valve Two", source: "steam", launch: ["x"] },
   ],
   filter: "",
+  collapsed: [],
   selectedIndex: -1,
   sectionOrder: ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"],
   sectionLabels: { steam: "Steam", desktop: "Desktop", folders: "Folders" },
@@ -49,11 +50,13 @@ const state = {
 };
 state.launch = (g) => state.launched.push(g.name);
 state.act = (g) => state.acted.push(g.name);
+// The panel's own rule: a fold only counts while nothing is being filtered.
+state.folded = (key) => state.filter.trim() === "" && state.collapsed.indexOf(key) >= 0;
 
 const fn = (body, names, values) => new Function(...names, body)(...values);
 const visible = () => fn(bodies.visibleGames, ["filter", "games"], [state.filter, state.games]);
-const rows = () => fn(bodies.rows, ["visibleGames", "sectionOrder", "sectionLabels"],
-  [visible(), state.sectionOrder, state.sectionLabels]);
+const rows = () => fn(bodies.rows, ["visibleGames", "sectionOrder", "sectionLabels", "root"],
+  [visible(), state.sectionOrder, state.sectionLabels, state]);
 const listed = () => fn(bodies.listedGames, ["root"], [state]);
 const move = (d) => fn(bodies.moveSelection, ["root", "ListView", "listView", "delta"],
   [state, ListView, { positionViewAtIndex() {} }, d]);
@@ -131,4 +134,22 @@ assert(state.acted.join(",") === "Pack", "enter presses the row's button: " + st
 assert(state.launched.length === 3, "an action row does not launch anything");
 state.games.pop();
 
-console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter");
+// 7. A folded section keeps its header and its count, drops its rows, and `pos`
+//    plus listedGames close the gap — the cursor must never point at a hidden row.
+state.filter = "";
+state.collapsed = ["folders"];
+const foldedHeaders = rows().filter((r) => r.header !== undefined);
+assert(foldedHeaders.map((h) => h.header + ":" + h.count).join(",") === "Steam:2,Desktop:1,Folders:2",
+  "a folded section keeps its header and count: " + JSON.stringify(foldedHeaders));
+assert(!rows().some((r) => r.game && r.game.source === "folders"), "folded rows are gone");
+assert(listed().map((g) => g.name).join(",") === "Valve One,Valve Two,Desk",
+  "listedGames closes the gap: " + listed().map((g) => g.name));
+assert(rows().filter((r) => r.game).every((r, i) => r.pos === i), "pos renumbers after a fold");
+// A filter outranks a fold: searching is a request to see the hits inside it.
+state.filter = "alpha";
+assert(listed().length === 1, "a filter opens a folded section: " + listed().length);
+state.filter = "";
+state.collapsed = [];
+assert(listed().length === 5, "unfolding brings the rows back: " + listed().length);
+
+console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, fold");

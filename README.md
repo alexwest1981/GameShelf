@@ -156,6 +156,20 @@ Per game rather than one global switch, because a title that only works the othe
 way round is a per-game thing, and a global switch plus a list of exceptions is
 that same data with more UI on top.
 
+**One section at a time.** A section header is the fold control: click `Steam` and
+its rows go away, its count stays, and the caret turns to `▸`. Each header carries
+its source's own mark from the icon theme (`steam`, `heroic`, `applications-games`,
+`folder`) — a theme without it draws nothing rather than a placeholder. The fold is
+written to `~/.local/share/gameshelf/collapsed.json` as it happens, so it is the
+same on the next open:
+
+```sh
+python3 scan-games.py --collapse "steam,heroic"   # "" folds nothing
+```
+
+Typing a filter overrides the folds: a search is a request to see its hits, so it
+opens every section without forgetting which ones were folded.
+
 ## Downloads that are not games yet
 
 A repack or an installer sitting in a folder you already scan becomes a row with
@@ -316,7 +330,7 @@ python3 scan-games.py --classify '{"sources":["folders"],"folders":["~/Downloads
 python3 scan-games.py --selftest   # builds a fixture tree: every source must find its game, and the noise must stay out
 bash bin/game-wine.sh --selftest   # prefix under the configured dir, and --in wins over it
 bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, candidate search
-node tests/panel-keys.mjs          # the panel's arrow keys/Enter, run against the QML text itself
+node tests/panel-keys.mjs          # the panel's arrow keys/Enter/folds, run against the QML text itself
 ```
 
 ## Dependencies

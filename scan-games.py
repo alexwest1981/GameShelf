@@ -733,6 +733,34 @@ def engines_path(opts):
     return os.path.join(os.path.dirname(state_dir(opts)), "engines.json")
 
 
+def collapsed_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "collapsed.json")
+
+
+def collapsed_sources(opts):
+    """The sections the panel folded away: a list of source keys."""
+    try:
+        with open(collapsed_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [str(s) for s in data] if isinstance(data, list) else []
+
+
+def set_collapsed(opts, sources):
+    path = collapsed_path(opts)
+    keep = [s for s in sources if s]
+    if not keep:                    # nothing folded is the absence of a file
+        if os.path.exists(path):
+            os.remove(path)
+        return keep
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(keep, f)
+    os.replace(path + ".tmp", path)
+    return keep
+
+
 def engine_overrides(opts):
     try:
         with open(engines_path(opts)) as f:
@@ -1342,7 +1370,7 @@ def scan(opts):
     return {"schema": SCHEMA, "games": games, "counts": counts, "errors": errors,
             "folders": folder_list(opts),
             "pendingClassification": pending_archives, "pendingCovers": len(missing),
-            "compatStale": compat_stale}
+            "compatStale": compat_stale, "collapsed": collapsed_sources(opts)}
 
 
 # ── Self-check ───────────────────────────────────────────────────────────────
@@ -1679,6 +1707,14 @@ def selftest():
     assert engine_overrides(eng) == {"file:" + toy: "proton"}, engine_overrides(eng)
     assert eng_get("shortcut:987654")["engine"] == "steam", "auto is Steam's answer again"
 
+    # A folded section is a line in a file, not panel memory: it survives a reopen,
+    # and folding nothing leaves no file behind.
+    assert out["collapsed"] == [], out["collapsed"]
+    set_collapsed(eng, ["steam", "heroic"])
+    assert collapsed_sources(eng) == ["steam", "heroic"], collapsed_sources(eng)
+    set_collapsed(eng, [])
+    assert not os.path.exists(collapsed_path(eng)), "nothing folded leaves no file"
+
     # An old verdict still colours the row; the count is what makes the panel's
     # out-of-band pass ask again.
     open(f"{tmp}/xdg/gameshelf/protondb.json", "w").write(json.dumps(
@@ -1742,6 +1778,13 @@ def main():
             print("usage: --engine <game id> <auto|wine|proton|steam>", file=sys.stderr)
             return 2
         print(json.dumps(set_engine(opts, sys.argv[at + 1], sys.argv[at + 2]), sort_keys=True))
+        return 0
+    if "--collapse" in sys.argv:
+        # Which sections are folded, as the panel's header clicks leave it:
+        #   scan-games.py --collapse "steam,heroic"     ("" folds nothing)
+        at = sys.argv.index("--collapse")
+        value = sys.argv[at + 1] if len(sys.argv) > at + 1 else ""
+        print(json.dumps(set_collapsed(opts, [s.strip() for s in value.split(",")])))
         return 0
     if "--compat" in sys.argv:
         # ProtonDB, one appid at a time, a week between asks: the panel colours a

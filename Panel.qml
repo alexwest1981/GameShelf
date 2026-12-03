@@ -82,6 +82,9 @@ Item {
   // The filter narrows what the list shows; sections without a hit drop out
   // by themselves because rows skips empty ones.
   property string filter: ""
+  // Sections folded away, by source key. Kept in a file beside the engine choices:
+  // a fold that forgets itself on the next open is not worth a click.
+  property var collapsed: []
   // Keyboard selection: an index into listedGames (the order the list shows),
   // -1 is "nothing picked". Hover does not write it — it is keyboard state.
   property int selectedIndex: -1
@@ -104,7 +107,9 @@ Item {
       var key = sectionOrder[i]
       var mine = visibleGames.filter(function(g) { return g.source === key })
       if (mine.length === 0) continue
-      out.push({ header: sectionLabels[key], count: mine.length })
+      out.push({ header: sectionLabels[key], count: mine.length, key: key })
+      // A folded section keeps its header and its count, and nothing else.
+      if (root.folded(key)) continue
       for (var j = 0; j < mine.length; j++) out.push({ game: mine[j], pos: pos++ })
     }
     return out
@@ -203,6 +208,9 @@ Item {
       // What was actually walked, expanded: one source for the chips, so an
       // unset setting and a set one show the same list.
       if (data.folders) root.foldersList = data.folders
+      // Folds live in a file: a scan that was already running must not undo a
+      // toggle the user just made.
+      if (data.collapsed && !collapseProc.running) root.collapsed = data.collapsed
       root.pendingClassify = data.pendingClassification || 0
       // One pass per panel open: an archive no tool can read would otherwise
       // start the pass again on every scan, forever.
@@ -282,6 +290,31 @@ Item {
     // its playable half.
     if (game.launch && game.launch.length > 0) root.launch(game)
     else if (game.action) root.act(game)
+  }
+
+  // Folded while nothing is being filtered: a search is a request to see the hits,
+  // so it opens every section — without forgetting the folds.
+  function folded(key) {
+    return root.filter.trim() === "" && root.collapsed.indexOf(key) >= 0
+  }
+
+  function toggleSection(key) {
+    if (!key) return
+    var next = root.collapsed.slice()
+    var at = next.indexOf(key)
+    if (at >= 0) next.splice(at, 1)
+    else next.push(key)
+    root.collapsed = next
+    collapseProc.command = ["python3", root.helper, "--collapse", next.join(",")]
+    collapseProc.running = true
+  }
+
+  // Each source's own mark. An icon theme without it draws nothing; the presence
+  // of the file is what decides, not the key.
+  function sourceIcon(key) {
+    var names = { steam: "steam", shortcuts: "steam", lutris: "lutris",
+                  heroic: "heroic", desktop: "applications-games", folders: "folder" }
+    return names[key] ? Quickshell.iconPath(names[key], true) : ""
   }
 
   // A status light, not decoration: the theme has no green or amber, and a grey
@@ -506,6 +539,13 @@ Item {
     }
   }
 
+  // Folding is written down as it happens and needs no rescan: the panel already
+  // shows the new shape.
+  Process {
+    id: collapseProc
+    running: false
+  }
+
   // The pass that asks ProtonDB, one appid at a time; it exits at once when the
   // cache is fresh, so this costs nothing on a normal open.
   Process {
@@ -683,16 +723,40 @@ Item {
             readonly property bool selected: delegateRoot.game !== null && modelData.pos === root.selectedIndex
             implicitHeight: isHeader ? headerLabel.implicitHeight + Style.space(6) : rowCard.height
 
-            Text {
+            // The header is the fold control: icon, name, count, and a caret that
+            // says which way the section goes.
+            RowLayout {
               id: headerLabel
               visible: delegateRoot.isHeader
               anchors.left: parent.left
               anchors.bottom: parent.bottom
-              text: delegateRoot.isHeader ? (modelData.header + "  ·  " + modelData.count) : ""
-              color: root.themeAccent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              font.bold: true
+              spacing: Style.space(6)
+
+              Image {
+                readonly property string mark: delegateRoot.isHeader ? root.sourceIcon(modelData.key) : ""
+                visible: mark !== ""
+                source: mark
+                sourceSize.width: Style.space(14)
+                sourceSize.height: Style.space(14)
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+              }
+
+              Text {
+                text: delegateRoot.isHeader
+                  ? (root.folded(modelData.key) ? "\u25b8  " : "\u25be  ") + modelData.header + "  \u00b7  " + modelData.count
+                  : ""
+                color: root.folded(modelData.key) ? root.themeMuted : root.themeAccent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              TapHandler {
+                cursorShape: Qt.PointingHandCursor
+                enabled: delegateRoot.isHeader
+                onTapped: root.toggleSection(modelData.key)
+              }
             }
 
             Rectangle {

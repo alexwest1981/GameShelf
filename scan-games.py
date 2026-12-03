@@ -7,7 +7,8 @@ Sources, each switchable in the plugin settings:
            them, so games on other drives are found too), minus Proton and
            the Steam Linux Runtimes, which are not games
   shortcuts  non-Steam games added to Steam (userdata/<id>/config/shortcuts.vdf),
-           started through Steam so its Proton setup is the one that runs
+           started through their own executable — Steam's rungameid refuses these
+           ids (measured) — and skipped when the file they point at is gone
   lutris   ~/.config/lutris/games/*.yml
   heroic   ~/.config/heroic/ side-loaded apps, Epic (legendary) and GOG
   desktop  .desktop entries with Categories=Game (native, /usr/share and
@@ -212,9 +213,16 @@ def read_vdf(data, pos=0):
 
 
 def scan_shortcuts(home, hidden):
-    """Games added to Steam by hand. Steam keeps the launchable appid in the
-    entry, so no appid has to be recomputed from the exe path."""
-    games, seen = [], set()
+    """Games added to Steam by hand, started through their own executable.
+
+    Steam keeps the launchable appid in the entry, so nothing has to be recomputed
+    from the exe path. The URI is not used: `steam://rungameid/<shortcut appid>`
+    answers "Unknown GameID type" on the current build for these ids — measured
+    with the unsigned id, the signed one, `steam://run/` and `steam -applaunch`,
+    the last two resolving to an unrelated store app. A row whose button does
+    nothing is worse than one that starts the game itself.
+    """
+    games, gone, seen = [], [], set()
     for root in (f"{home}/.steam/steam", f"{home}/.local/share/Steam"):
         for path in sorted(glob.glob(f"{root}/userdata/*/config/shortcuts.vdf")):
             real = os.path.realpath(path)
@@ -234,15 +242,22 @@ def scan_shortcuts(home, hidden):
                 gid = f"shortcut:{appid}"
                 if gid in hidden:
                     continue
-                exe = os.path.basename(str(entry.get("Exe") or "").strip('"'))
+                exe = str(entry.get("Exe") or "").strip().strip('"')
+                title = re.sub(r"\.exe$", "", name, flags=re.I)
+                if not os.path.exists(exe):
+                    # A shortcut outlives the file it points at: the drive is
+                    # unmounted, or the download was unpacked somewhere else.
+                    # Listing it would be a row that cannot start.
+                    gone.append(title)
+                    continue
                 games.append({
                     "id": gid,
-                    "name": re.sub(r"\.exe$", "", name, flags=re.I),
+                    "name": title,
                     "source": "shortcuts",
-                    "detail": f"Steam shortcut · {exe}" if exe else "Steam shortcut",
-                    "launch": ["xdg-open", f"steam://rungameid/{appid}"],
+                    "detail": "Steam shortcut · " + (os.path.basename(exe) or name),
+                    "launch": [WINE_RUN, "--proton", exe] if exe.lower().endswith(".exe") else [exe],
                 })
-    return games
+    return games, gone
 
 
 # ── Desktop entries that are games ───────────────────────────────────────────
@@ -1039,7 +1054,12 @@ def scan(opts):
             errors.append(f"steam: {e}")
     if "shortcuts" in sources:
         try:
-            games += scan_shortcuts(home, hidden)
+            found, gone = scan_shortcuts(home, hidden)
+            games += found
+            if gone:
+                shown = ", ".join(sorted(gone)[:3]) + ("…" if len(gone) > 3 else "")
+                errors.append("%d shortcut%s point at files that are gone: %s — fix them in Steam"
+                              % (len(gone), "" if len(gone) == 1 else "s", shown))
         except Exception as e:
             errors.append(f"shortcuts: {e}")
     if "lutris" in sources:
@@ -1157,9 +1177,15 @@ def selftest():
 
     shortcuts_dir = f"{tmp}/.steam/steam/userdata/0/config"
     os.makedirs(shortcuts_dir)
+    # Outside every scanned folder, so the exe itself never becomes a folder row.
+    os.makedirs(f"{tmp}/shortcut-exes")
+    tiny = f"{tmp}/shortcut-exes/TinyBubbles.exe"
+    open(tiny, "w").write("MZ")
     open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
-        {"name": "Tiny Bubbles.exe", "exe": f"{tmp}/games/TinyBubbles.exe", "appid": 987654},
+        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654},
         {"name": "No appid at all"},   # nothing to launch with: must be skipped
+        # A shortcut outlives its file: this one must not become a dead row.
+        {"name": "Gone Game.exe", "exe": f"{tmp}/shortcut-exes/Nowhere.exe", "appid": 111222},
     ]))
 
     # Desktop entries: a game, a launcher, a Steam shortcut and a hidden one.
@@ -1210,7 +1236,11 @@ def selftest():
     assert os.path.basename(prefix).startswith("Toys.Shop.Tidy.Up-"), prefix
     assert out["counts"]["shortcuts"] == 1, "the entry without an appid is not launchable"
     assert ids["shortcut:987654"]["name"] == "Tiny Bubbles", ids["shortcut:987654"]
-    assert ids["shortcut:987654"]["launch"] == ["xdg-open", "steam://rungameid/987654"]
+    # The shortcut's own exe is launched, because the Steam URI does not start
+    # these ids (measured); a shortcut whose file is gone is not a row at all.
+    assert ids["shortcut:987654"]["launch"] == [WINE_RUN, "--proton", tiny], ids["shortcut:987654"]
+    assert "shortcut:111222" not in ids, "a shortcut pointing at a missing file is not a row"
+    assert any("gone" in e and "Gone Game" in e for e in out["errors"]), out["errors"]
     assert ids["desktop:tiny-game"]["launch"][:2] == ["gio", "launch"], ids["desktop:tiny-game"]
     assert not [i for i in ("desktop:steam", "desktop:net.lutris.Lutris", "desktop:valheim",
                             "desktop:nodisplay") if i in ids], \

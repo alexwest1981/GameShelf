@@ -86,7 +86,7 @@ it for good, Escape cancels.
 | Source | Where it reads | How it starts |
 |---|---|---|
 | **Steam** | `appmanifest_*.acf` in every library listed in `libraryfolders.vdf` — other drives included — minus Proton and the Steam Linux Runtimes, which are not games | `steam://rungameid/<appid>` |
-| **Steam shortcuts** | `userdata/<id>/config/shortcuts.vdf`: the non-Steam games you added to Steam by hand | `steam://rungameid/<shortcut appid>`, so Steam's own Proton setup runs them |
+| **Steam shortcuts** | `userdata/<id>/config/shortcuts.vdf`: the non-Steam games you added to Steam by hand | the shortcut's own executable through `bin/game-wine.sh` (Proton for a Windows `.exe`, the file itself otherwise) — Steam's `steam://rungameid/` will not start these ids, measured below |
 | **Lutris** | `~/.config/lutris/games/*.yml` | `lutris:rungame/<slug>` |
 | **Heroic** | side-loaded apps, Epic (`legendary`) and GOG libraries under `~/.config/heroic/` | the game's own executable, otherwise `heroic://launch/<runner>/<app_name>` |
 | **Desktop** | `.desktop` entries with `Categories=Game` in `~/.local/share/applications`, `/usr/share/applications` and the Flatpak exports. Entries that are a front end for another library (Steam, Lutris, Heroic, Moonlight, Bottles, itch, RetroArch, Prism) are left to the source that owns their games | `gio launch <entry>` |
@@ -118,6 +118,20 @@ no per-launcher quoting, and no guessed command-line arguments. That handler is
 watched for ~700 ms: if it exits non-zero (no owner for `steam://`, a broken
 `gio`) the panel stays open and says so instead of vanishing and leaving you to
 wonder. A game's own process is detached unwatched — it outlives the panel.
+
+One source does not go through Steam, on purpose. `steam://rungameid/<id>` answers
+`steamid.cpp: Unknown GameID type` for a Non-Steam shortcut's appid on the current
+build — measured four ways (`rungameid` with the unsigned id, with the signed one,
+`steam://run/<id>` and `steam -applaunch <id>`, where the last two resolve to an
+unrelated store app) — so a shortcut row starts the shortcut's own executable,
+which is what the September log shows Steam doing anyway (`Proton - Experimental`
+under `SteamLinuxRuntime_4`). The cost is Steam's overlay and playtime for those
+launches; the game itself runs.
+
+A shortcut outlives the file it points at: the drive is unmounted, or a download
+was unpacked somewhere else. Those are not listed at all — a row whose button
+cannot start anything is worse than a missing row — and the panel says
+`8 shortcuts point at files that are gone: … — fix them in Steam`.
 
 The list is built when the panel opens, so a new install shows up without a
 restart. Launching happens detached — the game keeps running if the panel closes.

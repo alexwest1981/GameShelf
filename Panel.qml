@@ -42,6 +42,8 @@ Item {
   // panel open never waits on the network.
   property int pendingCovers: 0
   property bool coversTried: false
+  property int compatStale: 0
+  property bool compatTried: false
   // The row whose Remove archive was pressed, waiting for trash-or-delete.
   property var removeTarget: null
 
@@ -137,6 +139,7 @@ Item {
     opened = true
     classifyTried = false
     coversTried = false
+    compatTried = false
     removeTarget = null
     // A panel closed while the remove dialog was up would otherwise reopen with
     // that dialog over an empty target and nothing to remove.
@@ -214,6 +217,14 @@ Item {
         coversProc.command = ["python3", root.helper, "--covers", root.optionsJson]
         coversProc.running = true
       }
+      // ProtonDB's verdicts, asked out of band and remembered for a week; the
+      // count is the cache's own staleness, not a network round trip per open.
+      root.compatStale = data.compatStale || 0
+      if (root.compatStale > 0 && !root.compatTried) {
+        root.compatTried = true
+        compatProc.command = ["python3", root.helper, "--compat", root.optionsJson]
+        compatProc.running = true
+      }
       root.recountBar()
     } catch (e) {
       root.scanError = "scan produced no JSON"
@@ -271,6 +282,23 @@ Item {
     // its playable half.
     if (game.launch && game.launch.length > 0) root.launch(game)
     else if (game.action) root.act(game)
+  }
+
+  // A status light, not decoration: the theme has no green or amber, and a grey
+  // accent next to muted grey text says nothing. Three literals earnt their keep.
+  function compatColor(game) {
+    var tier = (game && game.compat) ? String(game.compat.tier || "") : ""
+    if (tier === "platinum" || tier === "gold") return "#8ec07c"
+    if (tier === "silver" || tier === "bronze") return "#e5c07b"
+    if (tier === "borked") return Commons.Color.urgent
+    return root.themeMuted
+  }
+
+  function compatWhy(game) {
+    var c = game ? game.compat : undefined
+    if (c === undefined) return ""
+    var word = c.tier || "no reports yet"
+    return "ProtonDB " + word + (c.total ? " · " + c.total + " report" + (c.total === 1 ? "" : "s") : "")
   }
 
   // Which engine starts this .exe, and the cycle the row's button walks. A
@@ -478,6 +506,21 @@ Item {
     }
   }
 
+  // The pass that asks ProtonDB, one appid at a time; it exits at once when the
+  // cache is fresh, so this costs nothing on a normal open.
+  Process {
+    id: compatProc
+    running: false
+    stderr: StdioCollector { id: compatErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the ProtonDB pass failed (exit " + exitCode + ")"
+          + (compatErr.text ? ": " + String(compatErr.text).trim() : "")
+      }
+      root.rescan()
+    }
+  }
+
   // A row that is unpacking or installing: keep the status fresh.
   Timer {
     interval: 2000
@@ -670,7 +713,13 @@ Item {
               // shows it; the hover is where it costs no layout.
               PanelToolTip {
                 visible: rowHover.hovered && delegateRoot.game !== null
-                text: delegateRoot.game ? String(delegateRoot.game.id) : ""
+                text: {
+                  if (!delegateRoot.game) return ""
+                  var why = root.compatWhy(delegateRoot.game)
+                  // The id is what hiddenIds takes, and nothing else shows it; the
+                  // hover is where both facts cost no layout.
+                  return (why ? why + " · " : "") + String(delegateRoot.game.id)
+                }
               }
 
               RowLayout {
@@ -704,6 +753,18 @@ Item {
                     asynchronous: true
                     cache: true
                   }
+                }
+
+                // ProtonDB's verdict where the row has one: the theme's accent
+                // for "it works", muted for caveats, red for borked. No verdict,
+                // no dot — a wrong colour is worse than none.
+                Rectangle {
+                  visible: delegateRoot.game !== null && delegateRoot.game.compat !== undefined
+                  implicitWidth: Style.space(7)
+                  implicitHeight: Style.space(7)
+                  radius: width / 2
+                  color: root.compatColor(delegateRoot.game)
+                  Layout.alignment: Qt.AlignVCenter
                 }
 
                 ColumnLayout {

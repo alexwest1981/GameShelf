@@ -256,9 +256,42 @@ does not match is remembered as a miss and never asked again. Measured on this
 library: 86 lookups, 57 covers, 29 misses, 76 s, 3.0 MB — the covers belong to
 Valve's CDN and are only used to draw a private list.
 
+## Does it work on Linux?
+
+[ProtonDB](https://www.protondb.com) is the crowd's answer to that, and its
+summary per Steam app is one JSON call:
+`api/v1/reports/summaries/<appid>.json` → `tier`, `score`, `total`. A Steam row
+shows a small dot in that colour:
+
+| Dot | Tier | Means |
+|---|---|---|
+| green | platinum, gold | people run it without trouble |
+| amber | silver, bronze | it runs, with a caveat or a fix-up |
+| red | borked | people report it does not run |
+| grey | pending | reports exist, not enough of them to judge |
+| *none* | — | there is no page for this row |
+
+The verdict rides along from a cache, `~/.local/share/gameshelf/protondb.json`, so
+the panel never touches the network. The out-of-band pass asks one appid at a
+time, a week apart, and remembers "nobody has reported this" too — otherwise it
+would ask again on every open. Hover a row for the exact word and how many reports
+stand behind it.
+
+```sh
+python3 scan-games.py --compat   # what the panel runs, one appid at a time
+GAMESHELF_COMPAT=0 ...           # turn the lookup off
+```
+
+**Only a Steam appid has a page.** Games from Lutris, Heroic, a `.desktop` entry or
+a folder have none, so they get no dot — matching by name would guess, and a wrong
+"it works" is worse than no answer. On this machine that leaves 2 rows of 116; the
+dot fills in as Steam games are added. Steam's own Deck rating
+(`resolved_category`: verified / playable / unsupported) is a second, Valve-tested
+source, and Are We Anti-Cheat Yet a third for online games — neither is read here.
+
 ## Environment
 
-Four variables, all optional — the defaults are what the panel uses:
+Every variable is optional — the defaults are what the panel uses:
 
 | Variable | Default | What it moves |
 |---|---|---|
@@ -267,6 +300,7 @@ Four variables, all optional — the defaults are what the panel uses:
 | `GAMESHELF_PROTON` | *(newest numbered build)* | which Proton to run instead of the newest `~/.local/share/Steam/steamapps/common/Proton <version>` |
 | `GAMESHELF_STATE_DIR` | `~/.local/share/gameshelf/tasks` | the one-file-per-task state the panel reads, and the archive cache beside it |
 | `GAMESHELF_PROTON_LOG` | *(off)* | set to `1` and Proton keeps its own log per launch under `~/.local/share/gameshelf/proton-logs` — the only thing that says anything about a game that hangs |
+| `GAMESHELF_COMPAT` | *(on)* | set to `0` and no ProtonDB lookup happens; a cached verdict still colours a row |
 
 The bar icon counts what can actually be started, so a download waiting to be
 unpacked does not inflate the number next to it.

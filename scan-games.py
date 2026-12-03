@@ -1144,6 +1144,74 @@ def urllib_quote(text):
     return urllib.parse.quote(text)
 
 
+COMPAT_TTL = 7 * 24 * 3600      # ProtonDB tiers move slowly; a week is plenty
+
+
+def protondb_json(appid, timeout=COVER_TIMEOUT):
+    """ProtonDB's summary for one Steam app, {} when it has no reports at all.
+
+    The difference between the two failures matters: "nobody has reported this" is
+    an answer worth remembering, "the network was down" is not.
+    """
+    import urllib.error
+    import urllib.request
+    try:
+        request = urllib.request.Request(
+            f"https://www.protondb.com/api/v1/reports/summaries/{appid}.json",
+            headers={"User-Agent": "GameShelf/1.5"})
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            return json.loads(r.read(1 << 20))
+    except urllib.error.HTTPError as e:
+        return {} if e.code == 404 else None
+    except Exception:
+        return None
+
+
+def compat_cache(opts):
+    """{appid: {tier, score, total, at}} beside the task states."""
+    path = os.path.join(os.path.dirname(state_dir(opts)), "protondb.json")
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    return path, (data if isinstance(data, dict) else {})
+
+
+def compat_pass(opts):
+    """ProtonDB's verdict per Steam appid: one request per game, a week apart.
+
+    Out of band, like the covers: opening the panel must never wait on the net.
+    ProtonDB is a volunteer service, so the pass is sequential and the answer is
+    kept — an appid with no reports is remembered too, or it would be asked again
+    on every open.
+    """
+    if os.environ.get("GAMESHELF_COMPAT") == "0":
+        return 0
+    path, cache = compat_cache(opts)
+    now, fetched = time.time(), 0
+    for row in scan_steam(home_of(opts), HiddenIds()):
+        appid = row["id"].split(":", 1)[1]
+        entry = cache.get(appid) or {}
+        if now - float(entry.get("at") or 0) < COMPAT_TTL:
+            continue
+        got = protondb_json(appid)
+        if got is None:
+            continue            # the network failed: do not remember that as an answer
+        cache[appid] = {"tier": str(got.get("tier") or ""),
+                        "score": got.get("score") or 0,
+                        "total": got.get("total") or 0,
+                        "at": now}
+        fetched += 1
+        time.sleep(1)           # a volunteer API; a hundred games should not hammer it
+    if fetched:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump(cache, f, indent=0, sort_keys=True)
+        os.replace(path + ".tmp", path)
+    return fetched
+
+
 def covers_pass(opts):
     """Answer every row that has no picture. Runs out of band, one at a time."""
     if os.environ.get("GAMESHELF_COVERS") == "0":
@@ -1258,9 +1326,22 @@ def scan(opts):
         counts[g["source"]] = counts.get(g["source"], 0) + 1
     for gid in sorted(set(hidden) - hidden.matched):
         errors.append("hidden id matched nothing: " + gid)
+    # ProtonDB's word travels with the row, so the panel can colour it without
+    # touching the network. Counted separately: the pass runs out of band.
+    _, compat = compat_cache(opts) if os.environ.get("GAMESHELF_COMPAT") != "0" else (None, {})
+    compat_stale, now = 0, time.time()
+    for g in games:
+        if g.get("source") != "steam":
+            continue                # ProtonDB is keyed by Steam appid, nothing else
+        entry = compat.get(g["id"].split(":", 1)[1]) or {}
+        if entry.get("tier"):
+            g["compat"] = {"tier": entry["tier"], "total": entry.get("total") or 0}
+        if now - float(entry.get("at") or 0) >= COMPAT_TTL:
+            compat_stale += 1
     return {"schema": SCHEMA, "games": games, "counts": counts, "errors": errors,
             "folders": folder_list(opts),
-            "pendingClassification": pending_archives, "pendingCovers": len(missing)}
+            "pendingClassification": pending_archives, "pendingCovers": len(missing),
+            "compatStale": compat_stale}
 
 
 # ── Self-check ───────────────────────────────────────────────────────────────
@@ -1351,6 +1432,12 @@ def selftest():
         '\t\t\t\t\t\t"name"\t\t"proton_experimental"\n\t\t\t\t\t\t"config"\t\t""\n'
         '\t\t\t\t\t\t"priority"\t\t"250"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n')
 
+    # ProtonDB's verdicts, cached the way the out-of-band pass leaves them: the
+    # panel only ever reads this file, it never asks the network itself.
+    os.makedirs(f"{tmp}/xdg/gameshelf", exist_ok=True)
+    open(f"{tmp}/xdg/gameshelf/protondb.json", "w").write(json.dumps(
+        {"123": {"tier": "gold", "score": 0.87, "total": 42, "at": time.time()}}))
+
     # Desktop entries: a game, a launcher, a Steam shortcut and a hidden one.
     apps = f"{tmp}/.local/share/applications"
     os.makedirs(apps)
@@ -1376,6 +1463,11 @@ def selftest():
     assert ids["desktop:pic-game"].get("iconName") == "pic-game", ids["desktop:pic-game"]
     assert "desktop:nodisplay" not in ids, "a NoDisplay entry is never a row"
     assert "steam:123" in ids, ids
+    # ProtonDB's word rides along, and only for a Steam appid: a folder game has
+    # no page to ask about.
+    assert ids["steam:123"].get("compat") == {"tier": "gold", "total": 42}, ids["steam:123"]
+    assert "compat" not in ids["desktop:pic-game"], ids["desktop:pic-game"]
+    assert out["compatStale"] == 0, out["compatStale"]
     assert "steam:9" not in ids, "Proton is not a game"
     assert ids["heroic:abc"]["launch"] == [f"{tmp}/games/vc/start.sh"], ids["heroic:abc"]
     assert "lutris:lutris-demo" in ids, ids
@@ -1580,6 +1672,14 @@ def selftest():
     assert engine_overrides(eng) == {"file:" + toy: "proton"}, engine_overrides(eng)
     assert eng_get("shortcut:987654")["engine"] == "steam", "auto is Steam's answer again"
 
+    # An old verdict still colours the row; the count is what makes the panel's
+    # out-of-band pass ask again.
+    open(f"{tmp}/xdg/gameshelf/protondb.json", "w").write(json.dumps(
+        {"123": {"tier": "gold", "total": 42, "at": 0}}))
+    old = scan({"home": tmp, "sources": ["steam"]})
+    assert old["compatStale"] == 1, old["compatStale"]
+    assert old["games"][0]["compat"]["tier"] == "gold", old["games"][0]
+
     # How long a row has been working, and whether it is still working at all.
     assert elapsed_text(45) == "45s" and elapsed_text(125) == "2m 5s" \
         and elapsed_text(3725) == "1h 02m", "elapsed text"
@@ -1635,6 +1735,11 @@ def main():
             print("usage: --engine <game id> <auto|wine|proton|steam>", file=sys.stderr)
             return 2
         print(json.dumps(set_engine(opts, sys.argv[at + 1], sys.argv[at + 2]), sort_keys=True))
+        return 0
+    if "--compat" in sys.argv:
+        # ProtonDB, one appid at a time, a week between asks: the panel colours a
+        # row from the cache this fills.
+        print(compat_pass(opts))
         return 0
     if "--covers" in sys.argv:
         covers_pass(opts)

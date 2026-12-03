@@ -263,6 +263,11 @@ bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, cand
 - **One row per folder.** A repack shipping both `start.n.sh` and `start.e-w.sh`
   shows once, native preferred. A per-folder override is the fix if that ever
   guesses wrong.
+- **A starter directly in the folder you scan is not a row.** That folder is a
+  container — otherwise it would itself be a game called `Downloads` — so a lone
+  `.AppImage` or `.exe` dropped straight into `~/Downloads` is found once it sits
+  in a folder of its own. An archive at the top is still offered, because
+  unpacking it is what creates that folder.
 - **`.exe` rows are Wine, warts and all.** The system `wine` with its wine-mono
   and wine-gecko, no DXVK: enough for the small Unity/GameMaker repacks this
   source finds, wrong for a game that wants real Proton (add that one to Steam

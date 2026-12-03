@@ -48,6 +48,11 @@ import zipfile
 
 DEPTH = 3  # how deep below a configured folder we look for a game launcher
 
+# What the folders source walks when the setting does not name any folder.
+# Kept equal to manifest.json's `folders` default: that one seeds shell.json, this
+# one answers a scan whose options carry no key at all.
+DEFAULT_FOLDERS = ["~/Downloads", "~/Games"]
+
 SOURCE_LABELS = {
     "steam": "Steam",
     "shortcuts": "Steam shortcuts",
@@ -563,7 +568,11 @@ def classify_archive(path, cache, timeout=ARCHIVE_TIMEOUT):
 
 
 def folder_list(opts):
-    folders = opts.get("folders") or []
+    folders = opts.get("folders")
+    if folders is None:
+        # Only a missing key falls back: an empty list is a choice, and filling it
+        # with the defaults would resurrect the folders the panel just removed.
+        folders = DEFAULT_FOLDERS
     if isinstance(folders, str):
         folders = folders.split(",")
     return [os.path.expanduser(str(f).strip()) for f in folders if str(f).strip()]
@@ -658,10 +667,15 @@ def clean_title(name):
 
 
 def first_game(root):
-    """The starter the folder walk likes best under root, or None."""
+    """The starter the folder walk likes best under root, or None.
+
+    Resolved like every other path this module reports: ids, known_dirs and the
+    folder rows all use realpath, so a symlinked temp or game folder cannot give
+    the same file two names.
+    """
     for rank, path in walk_launchers(root, depth=DEPTH + 2):
         if rank < 5:
-            return path
+            return os.path.realpath(path)
     return None
 
 
@@ -742,13 +756,19 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
                         "state": "running", "status": "Installing…",
                     })
                 elif state.get("games"):
+                    # The state carries the paths the helper found, unresolved;
+                    # every id here is a realpath, so a symlinked prefix or game
+                    # folder cannot give one file two ids.
+                    prefix = state.get("prefix") or ""
+                    prefix = os.path.realpath(prefix) if prefix else ""
                     for exe in state["games"]:
+                        exe = os.path.realpath(exe)
                         games.append({
                             "id": "file:" + exe,
                             "name": title,
                             "source": "folders",
                             "detail": "Installed · " + exe.replace(home, "~"),
-                            "launch": [WINE_RUN, "--proton", "--in", state.get("prefix", ""), exe],
+                            "launch": [WINE_RUN, "--proton", "--in", prefix, exe],
                         })
                 else:
                     row = {
@@ -865,11 +885,12 @@ def http_json(url, timeout=COVER_TIMEOUT):
 
 
 def http_file(url, dest, timeout=COVER_TIMEOUT):
+    limit = 8 << 20        # Valve's header art is a few hundred kB; cap the read
     try:
         import urllib.request
         with urllib.request.urlopen(url, timeout=timeout) as r:
-            data = r.read()
-        if len(data) < 1024:          # a placeholder or an error page
+            data = r.read(limit + 1)
+        if len(data) < 1024 or len(data) > limit:   # a placeholder, an error page or a wrong URL
             return False
         tmp = dest + ".part"
         with open(tmp, "wb") as f:
@@ -996,6 +1017,7 @@ def scan(opts):
     for g in games:
         counts[g["source"]] = counts.get(g["source"], 0) + 1
     return {"games": games, "counts": counts, "errors": errors,
+            "folders": folder_list(opts),
             "pendingClassification": pending_archives, "pendingCovers": len(missing)}
 
 
@@ -1230,6 +1252,11 @@ def selftest():
     out2 = scan({"home": tmp, "sources": ["steam"], "folders": [f"{tmp}/games"],
                  "hidden": ["steam:123"]})
     assert out2["games"] == [], out2
+    # The default folder list answers only a scan that carries no `folders` at
+    # all: a list the panel emptied is a choice and must stay empty.
+    assert folder_list({}) == [os.path.expanduser(f) for f in DEFAULT_FOLDERS], folder_list({})
+    assert folder_list({"folders": []}) == [] and folder_list({"folders": ""}) == [], "an emptied list is not replaced"
+    assert out3["folders"] == [dl, f"{tmp}/Games"], out3["folders"]
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 
 

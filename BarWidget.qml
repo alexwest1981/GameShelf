@@ -39,13 +39,23 @@ BarWidget {
   // the widget its settings can stay empty, and an empty argument silently
   // makes the scanner fall back to its own defaults (measured: the widget's
   // scan ran with an empty argv[2] while the panel's worked).
+  //
+  // A key the settings do not carry is left out rather than filled in here: the
+  // manifest and the scanner own their defaults, and a third copy in the widget
+  // is the one that goes stale when either of them changes.
   function optionsJson() {
-    var sources = (settings && settings.sources) ? String(settings.sources) : "steam,shortcuts,lutris,heroic,desktop,folders"
-    var folders = (settings && settings.folders) ? String(settings.folders) : "~/Downloads,~/Games"
-    var hidden = (settings && settings.hiddenIds)
-      ? String(settings.hiddenIds).split(",").filter(function(s) { return s.trim() !== "" })
-      : []
-    return JSON.stringify({ sources: sources, folders: folders, hidden: hidden })
+    var opts = { hidden: [] }
+    var sources = settings ? settings.sources : undefined
+    var folders = settings ? settings.folders : undefined
+    var hidden = settings ? settings.hiddenIds : undefined
+    // "" is a real setting — the panel writes it when the last folder chip is
+    // removed — so only undefined/null mean "use the scanner's default".
+    if (sources !== undefined && sources !== null) opts.sources = String(sources)
+    if (folders !== undefined && folders !== null) opts.folders = String(folders)
+    if (hidden !== undefined && hidden !== null) {
+      opts.hidden = String(hidden).split(",").filter(function(s) { return s.trim() !== "" })
+    }
+    return JSON.stringify(opts)
   }
 
   // A vertical bar is a narrow column: take the bar's own thickness, so the glyph

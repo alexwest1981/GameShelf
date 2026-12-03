@@ -98,10 +98,12 @@ Item {
   property string optionsJson: ""
 
   function defaultOptions() {
+    // The manifest owns the defaults (it also seeds shell.json). No literals
+    // here: a key it does not name is left out and the scanner answers it.
     var d = (manifest && manifest.barWidget && manifest.barWidget.defaults) || {}
     return {
-      sources: d.sources || "steam,shortcuts,lutris,heroic,desktop,folders",
-      folders: d.folders || "~/Downloads,~/Games",
+      sources: d.sources,
+      folders: d.folders,
       hidden: []
     }
   }
@@ -111,6 +113,9 @@ Item {
     classifyTried = false
     coversTried = false
     removeTarget = null
+    // A panel closed while the remove dialog was up would otherwise reopen with
+    // that dialog over an empty target and nothing to remove.
+    removeConfirm.visible = false
     var opts = defaultOptions()
     try {
       var given = JSON.parse(String(payloadJson || ""))
@@ -136,6 +141,9 @@ Item {
       var data = JSON.parse(String(text).trim())
       root.games = data.games || []
       root.scanError = (data.errors && data.errors.length > 0) ? data.errors.join("; ") : ""
+      // What was actually walked, expanded: one source for the chips, so an
+      // unset setting and a set one show the same list.
+      if (data.folders) root.foldersList = data.folders
       root.pendingClassify = data.pendingClassification || 0
       // One pass per panel open: an archive no tool can read would otherwise
       // start the pass again on every scan, forever.
@@ -344,7 +352,12 @@ Item {
       id: content
       anchors.fill: parent
       focus: true
-      Keys.onEscapePressed: root.close()
+      // Escape cancels the remove dialog first; the panel stays open behind it,
+      // because a press aimed at the dialog must not close the whole panel.
+      Keys.onEscapePressed: {
+        if (removeConfirm.visible) root.confirmRemove("cancel")
+        else root.close()
+      }
 
       ColumnLayout {
         anchors.fill: parent

@@ -27,6 +27,9 @@ const bodies = {
   rows: block("readonly property var rows: {"),
   listedGames: block("readonly property var listedGames: {"),
   moveSelection: block("function moveSelection(delta) {"),
+  sectionStarts: block("function sectionStarts() {"),
+  moveSection: block("function moveSection(delta) {"),
+  hereSection: block("function hereSection() {"),
   launchSelected: block("function launchSelected() {"),
 };
 
@@ -61,6 +64,14 @@ const listed = () => fn(bodies.listedGames, ["root"], [state]);
 const move = (d) => fn(bodies.moveSelection, ["root", "ListView", "listView", "delta"],
   [state, ListView, { positionViewAtIndex() {} }, d]);
 const enter = () => fn(bodies.launchSelected, ["root"], [state]);
+const starts = () => fn(bodies.sectionStarts, ["root"], [state]);
+const jump = (d) => fn(bodies.moveSection, ["root", "delta", "ListView", "listView"],
+  [state, d, ListView, { positionViewAtIndex() {} }]);
+const here = (at) => fn(bodies.hereSection, ["root", "listView"],
+  [state, { contentY: 0, indexAt: () => at }]);
+state.moveSelection = (d) => move(d);
+state.moveSection = (d) => jump(d);
+state.sectionStarts = () => starts();
 
 // In QML these are properties of root; here they are getters on the stub.
 Object.defineProperty(state, "visibleGames", { get: visible });
@@ -152,4 +163,27 @@ state.filter = "";
 state.collapsed = [];
 assert(listed().length === 5, "unfolding brings the rows back: " + listed().length);
 
-console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, fold");
+// 8. Ctrl+Up/Down lands on the first row of each section, clamps at both ends, and
+//    a fold shortens the walk instead of pointing into a hidden section.
+state.filter = "";
+state.collapsed = [];
+state.selectedIndex = -1;
+assert(starts().join(",") === "0,2,3", "section starts: " + starts());
+jump(1); assert(state.selectedIndex === 0, "down from nothing -> first section: " + state.selectedIndex);
+jump(1); assert(state.selectedIndex === 2, "down -> desktop: " + state.selectedIndex);
+jump(1); assert(state.selectedIndex === 3, "down -> folders: " + state.selectedIndex);
+jump(1); assert(state.selectedIndex === 3, "down in the last section stays: " + state.selectedIndex);
+jump(-1); assert(state.selectedIndex === 2, "up -> desktop: " + state.selectedIndex);
+jump(-1); jump(-1); assert(state.selectedIndex === 0, "up -> steam, then clamps: " + state.selectedIndex);
+state.collapsed = ["folders"];
+assert(starts().join(",") === "0,2", "a fold drops its start: " + starts());
+jump(9); assert(state.selectedIndex === 2, "the walk ends on the last open section: " + state.selectedIndex);
+state.collapsed = [];
+
+// 9. The strip above the list names a section only while that section's own header
+//    is off screen; a header on top must not be said twice.
+assert(here(0) === "", "a header on top says nothing: " + here(0));
+assert(here(1) === "steam", "a game on top names its section: " + here(1));
+assert(here(-1) === "", "an empty view names nothing: " + here(-1));
+
+console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, fold, sections");

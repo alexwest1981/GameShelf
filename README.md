@@ -81,6 +81,13 @@ the download on a row whose only button is that. With a single match Enter takes
 that one. In the remove dialog Enter sends the archive to the trash, `Del` deletes
 it for good, Escape cancels.
 
+`Ctrl+↑`/`Ctrl+↓` jump section by section, `Ctrl+←` folds the section the cursor is
+in and `Ctrl+→` opens everything folded — four presses take you across a hundred
+rows. A bare ← / → still moves the text caret, which is what the field is for. When
+a section's own header has scrolled away, a strip under the filter names the
+section you are inside (with its icon and count) so you always know where you are;
+clicking that strip folds the section.
+
 ## What it finds
 
 | Source | Where it reads | How it starts |

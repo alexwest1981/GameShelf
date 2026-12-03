@@ -268,6 +268,73 @@ Item {
 
   // The arrow keys walk the games, never the section headers, and wrap at the
   // ends the way the rest of the shell does.
+  // The first listedGames index of each section, in the order the list shows them.
+  // Read off `rows`, so it follows a fold without a second definition of the order.
+  function sectionStarts() {
+    var out = []
+    var last = null
+    for (var r = 0; r < root.rows.length; r++) {
+      var row = root.rows[r]
+      if (row.game && row.game.source !== last) { out.push(row.pos); last = row.game.source }
+    }
+    return out
+  }
+
+  // Ctrl+Up/Down walks section by section: a hundred rows is four presses of this
+  // and one of nothing else.
+  function moveSection(delta) {
+    var starts = root.sectionStarts()
+    if (starts.length === 0) return
+    var at = root.selectedIndex
+    var target = starts[0]
+    if (delta > 0) {
+      target = starts[starts.length - 1]
+      for (var i = 0; i < starts.length; i++) if (starts[i] > at) { target = starts[i]; break }
+    } else {
+      for (var j = 0; j < starts.length; j++) if (starts[j] < at) target = starts[j]
+    }
+    root.selectedIndex = target
+    // Put the section's own header at the top of the list: a jump should show the
+    // section's name, not a game row from inside it.
+    var game = root.listedGames[target]
+    for (var r = 0; r < root.rows.length; r++) {
+      if (root.rows[r].game === game) {
+        listView.positionViewAtIndex(Math.max(0, r - 1), ListView.Beginning)
+        break
+      }
+    }
+    root.moveSelection(0)      // clamps and keeps the row in view
+  }
+
+  // Left folds the section the cursor is in, Right opens everything folded. The
+  // sledgehammer on Right is deliberate: a fold is one click to undo anyway.
+  function foldAtCursor(open) {
+    if (open) { root.openAllSections(); return }
+    var game = root.listedGames[root.selectedIndex]
+    if (game && root.collapsed.indexOf(game.source) < 0) root.toggleSection(game.source)
+  }
+
+  function openAllSections() {
+    if (root.collapsed.length === 0) return
+    root.collapsed = []
+    collapseProc.command = ["python3", root.helper, "--collapse", ""]
+    collapseProc.running = true
+  }
+
+  // The section you are inside once its own header has scrolled out of view. Empty
+  // while a header is on screen, so nothing is said twice.
+  function hereSection() {
+    var at = listView.indexAt(0, listView.contentY + 2)
+    var row = at >= 0 ? root.rows[at] : null
+    return (row && row.game) ? row.game.source : ""
+  }
+
+  function sectionCount(key) {
+    var n = 0
+    for (var i = 0; i < root.listedGames.length; i++) if (root.listedGames[i].source === key) n++
+    return n
+  }
+
   function moveSelection(delta) {
     var count = root.listedGames.length
     if (count === 0) { root.selectedIndex = -1; return }
@@ -679,8 +746,24 @@ Item {
           Layout.fillWidth: true
           placeholderText: "Type to filter " + root.games.length + " games"
           onTextChanged: { root.filter = text; root.selectedIndex = -1 }
-          Keys.onUpPressed: root.moveSelection(-1)
-          Keys.onDownPressed: root.moveSelection(1)
+          // Ctrl walks sections and folds them; a bare arrow still moves the caret
+          // and the list, which is what the field is for.
+          Keys.onUpPressed: function(event) {
+            if (event.modifiers & Qt.ControlModifier) root.moveSection(-1)
+            else root.moveSelection(-1)
+          }
+          Keys.onDownPressed: function(event) {
+            if (event.modifiers & Qt.ControlModifier) root.moveSection(1)
+            else root.moveSelection(1)
+          }
+          Keys.onLeftPressed: function(event) {
+            if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(false); event.accepted = true }
+            else event.accepted = false
+          }
+          Keys.onRightPressed: function(event) {
+            if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(true); event.accepted = true }
+            else event.accepted = false
+          }
           Keys.onReturnPressed: root.launchSelected()
           Keys.onEnterPressed: root.launchSelected()
           // Escape empties the field first, and only then closes the panel — but
@@ -703,6 +786,43 @@ Item {
         }
 
         // ── Game list, grouped by source ────────────────────────────
+        // Where you are in the list. A section's header scrolls away with its rows,
+        // and on a hundred-row section the name is what you lose track of; the
+        // strip only appears while that is true. Clicking it folds the section.
+        RowLayout {
+          id: hereBar
+          Layout.fillWidth: true
+          spacing: Style.space(6)
+          readonly property string key: root.hereSection()
+          visible: key !== ""
+
+          Image {
+            readonly property string mark: root.sourceIcon(hereBar.key)
+            visible: mark !== ""
+            source: mark
+            sourceSize.width: Style.space(13)
+            sourceSize.height: Style.space(13)
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
+          }
+
+          Text {
+            text: hereBar.key === "" ? ""
+              : "\u25b4  " + (root.sectionLabels[hereBar.key] || hereBar.key)
+                + "  \u00b7  " + root.sectionCount(hereBar.key)
+            color: root.themeMuted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+
+          TapHandler {
+            cursorShape: Qt.PointingHandCursor
+            enabled: hereBar.visible
+            onTapped: root.toggleSection(hereBar.key)
+          }
+        }
+
         ListView {
           id: listView
           Layout.fillWidth: true

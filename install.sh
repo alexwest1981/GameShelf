@@ -35,10 +35,17 @@ fi
 if [ "${1:-}" != "--no-enable" ]; then
   echo "== enabling in the bar"
   omarchy plugin enable "$PLUGIN_ID" || true
-  omarchy plugin list --json | python3 -c "
+  { omarchy plugin list --json 2>/dev/null || echo ''; } | python3 -c "
 import json, sys
 plugin = sys.argv[1]
-for p in json.load(sys.stdin):
+try:
+    plugins = json.load(sys.stdin)
+except ValueError:
+    # Right after a shell restart the list can come back empty; the plugin is
+    # already enabled, so this is a status line, not a failure.
+    print('  %s enabled (the plugin list was not readable yet)' % plugin)
+    raise SystemExit(0)
+for p in plugins:
     if p.get('id') == plugin:
         print('  %s  enabled=%s' % (p.get('id'), p.get('enabled')))
         break

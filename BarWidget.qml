@@ -48,8 +48,11 @@ BarWidget {
     return JSON.stringify({ sources: sources, folders: folders, hidden: hidden })
   }
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  // A vertical bar is a narrow column: take the bar's own thickness, so the glyph
+  // keeps the optical margin it has in a horizontal bar instead of inheriting a
+  // horizontal cell's proportions.
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitHeight: root.vertical ? root.barSize : button.implicitHeight
 
   function applyScan(text) {
     try {

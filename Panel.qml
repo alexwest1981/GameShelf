@@ -44,6 +44,8 @@ Item {
   property bool coversTried: false
   property int compatStale: 0
   property bool compatTried: false
+  property int sizeStale: 0
+  property bool sizeTried: false
   // The row whose Remove archive was pressed, waiting for trash-or-delete.
   property var removeTarget: null
   // What the dialog is about: the download ("archive") or the game we unpacked.
@@ -249,6 +251,14 @@ Item {
         root.compatTried = true
         compatProc.command = ["python3", root.helper, "--compat", root.optionsJson]
         compatProc.running = true
+      }
+      // What the folders take on disk, measured once in the background: a cold du
+      // over a terabyte is minutes, and no row is worth waiting for the number.
+      root.sizeStale = data.sizeStale || 0
+      if (root.sizeStale > 0 && !root.sizeTried) {
+        root.sizeTried = true
+        sizesProc.command = ["python3", root.helper, "--sizes", root.optionsJson]
+        sizesProc.running = true
       }
       root.recountBar()
     } catch (e) {
@@ -636,6 +646,21 @@ Item {
       if (exitCode !== 0) {
         root.actionError = "the cover pass failed (exit " + exitCode + ")"
           + (coversErr.text ? ": " + String(coversErr.text).trim() : "")
+      }
+      root.rescan()
+    }
+  }
+
+  // What each game folder takes on disk, filled in behind the list and remembered
+  // by folder mtime, so it is measured once and not on every open.
+  Process {
+    id: sizesProc
+    running: false
+    stderr: StdioCollector { id: sizesErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the size pass failed (exit " + exitCode + ")"
+          + (sizesErr.text ? ": " + String(sizesErr.text).trim() : "")
       }
       root.rescan()
     }

@@ -558,6 +558,71 @@ def launched_log(opts):
     return data if isinstance(data, dict) else {}
 
 
+def sizes_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "sizes.json")
+
+
+def sizes_cache(opts):
+    try:
+        with open(sizes_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def human_bytes(n):
+    """'42 GB', '1.5 GB', '850 MB' — a disk size read at a glance, not a byte count."""
+    n = max(0, int(n))
+    for unit, size in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if n >= size:
+            return ("%.1f" % (n / float(size))).rstrip("0").rstrip(".") + " " + unit
+    return "%d B" % n
+
+
+def row_game_dir(game, opts):
+    """The top-level folder inside the games dir a row's program lives in."""
+    root = games_dir(opts) + "/"
+    for argv in (game.get("launch"), game.get("run")):
+        last = (argv or [""])[-1]
+        if isinstance(last, str) and last.startswith(root):
+            rel = last[len(root):].split("/")[0]
+            if rel:
+                return root + rel
+    return ""
+
+
+def game_dirs(games, opts):
+    """The game folders worth measuring: the ones a row actually points into."""
+    return {d for d in (row_game_dir(g, opts) for g in games) if d and os.path.isdir(d)}
+
+
+def sizes_pass(opts):
+    """Measure what each game folder takes. Out of band: a cold du over a terabyte is
+    minutes of disk, and no row is worth waiting that long for."""
+    path = sizes_path(opts)
+    cache = sizes_cache(opts)
+    for folder in sorted(game_dirs(scan(opts)["games"], opts)):
+        stamp = dir_stamp(folder)
+        entry = cache.get(folder) or {}
+        if stamp is not None and entry.get("m") == stamp and entry.get("b") is not None:
+            continue
+        out = subprocess.run(["du", "-sb", "--", folder], capture_output=True, text=True)
+        if out.returncode != 0:
+            continue
+        cache[folder] = {"b": int(out.stdout.split("\t")[0]), "m": stamp, "at": time.time()}
+        # Written as it goes: a pass over a hundred folders must survive an interrupt.
+        _write_json(path, cache)
+    return len(cache)
+
+
+def _write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f, sort_keys=True)
+    os.replace(path + ".tmp", path)
+
+
 def rank_row(game):
     """Which of two rows for one title is worth keeping: playable, installer, archive."""
     if game.get("launch"):
@@ -1500,10 +1565,7 @@ def scan(opts):
             # Written only when a walk actually changed: a second scan of the same
             # folders must not touch the disk.
             if walk != walk_cache(opts):
-                os.makedirs(os.path.dirname(walk_cache_path(opts)), exist_ok=True)
-                with open(walk_cache_path(opts) + ".tmp", "w") as f:
-                    json.dump(walk, f, sort_keys=True)
-                os.replace(walk_cache_path(opts) + ".tmp", walk_cache_path(opts))
+                _write_json(walk_cache_path(opts), walk)
         except Exception as e:
             errors.append(f"folders: {e}")
 
@@ -1537,6 +1599,17 @@ def scan(opts):
             g["played"] = int(entry["played"])
             g["detail"] = (g["detail"] + " · " if g["detail"] else "") + \
                 "played " + elapsed_text(g["played"])
+    # What each game folder takes on disk: measured out of band by --sizes and
+    # remembered by folder mtime, so no row waits for a terabyte of du.
+    sizes = sizes_cache(opts)
+    for g in games:
+        folder = row_game_dir(g, opts)
+        entry = sizes.get(folder) or {}
+        if entry.get("b") is None:
+            continue
+        g["size"] = human_bytes(entry["b"])
+        g["detail"] = (g["detail"] + " · " if g["detail"] else "") + g["size"]
+    size_stale = sum(1 for d in game_dirs(games, opts) if (sizes.get(d) or {}).get("b") is None)
     # A Recent section on top: the same rows again, newest first, so the ten you
     # actually play are not a hundred rows down. The bar count skips them.
     recent = sorted((g for g in games if g.get("lastPlayed")),
@@ -1564,6 +1637,7 @@ def scan(opts):
     return {"schema": SCHEMA, "games": games, "counts": counts, "errors": errors,
             "folders": folder_list(opts),
             "pendingClassification": pending_archives, "pendingCovers": len(missing),
+            "sizeStale": size_stale,
             "compatStale": compat_stale, "collapsed": collapsed_sources(opts)}
 
 
@@ -2021,6 +2095,22 @@ def selftest():
     assert not game_removal({"home": tmp}, os.path.join(tmp, "Games")), "the dir itself is not a game"
     assert not game_removal({"home": tmp}, ""), "nothing names nothing"
 
+    # What a game folder takes: read from the folder, remembered by its mtime, and
+    # printed on the row it belongs to. Bytes are read at a glance, not counted.
+    assert human_bytes(1536) == "1.5 KB" and human_bytes(850 * (1 << 20)) == "850 MB" \
+        and human_bytes(42 * (1 << 30)) == "42 GB" and human_bytes(0) == "0 B", "human bytes"
+    os.makedirs(f"{tmp}/Games/Sized Game/game")
+    with open(f"{tmp}/Games/Sized Game/game/s.exe", "wb") as fh:
+        fh.write(b"MZ" + b"x" * 4096)   # a starter, or the row does not exist
+    sized_opts = {"home": tmp, "sources": ["folders"], "folders": [f"{tmp}/Games"]}
+    assert scan(sized_opts)["sizeStale"] >= 1, "a game folder with no size is stale"
+    sizes_pass(sized_opts)
+    key = os.path.realpath(f"{tmp}/Games/Sized Game")
+    assert (sizes_cache(sized_opts).get(key) or {}).get("b", 0) >= 4096, sizes_cache(sized_opts)
+    sized = [g for g in scan(sized_opts)["games"] if g["name"] == "Sized Game"]
+    assert sized and sized[0].get("size"), sized
+    assert scan(sized_opts)["sizeStale"] == 0, "measured folders are not stale"
+
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 
 
@@ -2061,6 +2151,11 @@ def main():
         return 0
     if "--covers" in sys.argv:
         covers_pass(opts)
+        return
+    # --sizes: what each game folder takes, measured out of band so a cold du never
+    # stands between the panel and its rows.
+    if "--sizes" in sys.argv:
+        print("sizes:", sizes_pass(opts))
         return
     if "--classify" in sys.argv:
         classify_archives(opts)

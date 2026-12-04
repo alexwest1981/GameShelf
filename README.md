@@ -259,6 +259,11 @@ separate **Remove game** button, which asks the same question about
   is gone (checked every 30 s, so a window whose title changes is still the same
   game). That file is the whole of Recent — nothing else is logged, and the time is
   measured from the window rather than remembered.
+- **What it takes on disk.** Each folder game's row ends with its size (`42 GB`),
+  measured by a `du` that runs behind the list (`--sizes`) and is remembered per
+  folder in `sizes.json`, keyed by the folder's mtime — a game you have not touched
+  is never measured twice. Steam's own games are not in this: Steam already says
+  what they take, and a second opinion there would only be a second number.
 - **Hiding one** works like any other id:
 
   ```bash
@@ -373,6 +378,7 @@ CI runs all three selftests on every push (`.github/workflows/selftest.yml`).
 ```bash
 python3 scan-games.py '{"sources":["steam","heroic","folders"],"folders":["~/Downloads"]}' | python3 -m json.tool
 python3 scan-games.py --classify '{"sources":["folders"],"folders":["~/Downloads"]}'   # fill the archive cache
+python3 scan-games.py --sizes    '{"sources":["folders"]}'                                # measure what each game folder takes
 python3 scan-games.py --selftest   # builds a fixture tree: every source must find its game, and the noise must stay out
 bash bin/game-wine.sh --selftest   # prefix under the configured dir, and --in wins over it
 bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, the game-folder guard, candidate search

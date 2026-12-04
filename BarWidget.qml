@@ -83,10 +83,12 @@ BarWidget {
     var sources = settings ? settings.sources : undefined
     var folders = settings ? settings.folders : undefined
     var hidden = settings ? settings.hiddenIds : undefined
+    var view = settings ? settings.view : undefined
     // "" is a real setting — the panel writes it when the last folder chip is
     // removed — so only undefined/null mean "use the scanner's default".
     if (sources !== undefined && sources !== null) opts.sources = String(sources)
     if (folders !== undefined && folders !== null) opts.folders = String(folders)
+    if (view !== undefined && view !== null) opts.view = String(view)
     if (hidden !== undefined && hidden !== null) {
       opts.hidden = String(hidden).split(",").filter(function(s) { return s.trim() !== "" })
     }

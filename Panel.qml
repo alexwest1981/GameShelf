@@ -52,6 +52,20 @@ Item {
   // How far down the list you were when it closed, so the next open starts there.
   property real scrollMemory: 0
   property bool pendingRestore: false
+  // One flat run in section order: the grid's model. Folds are a list idea, so a
+  // folded section is still browsable here.
+  readonly property var gridGames: {
+    var out = []
+    for (var i = 0; i < root.sectionOrder.length; i++) {
+      var key = root.sectionOrder[i]
+      for (var j = 0; j < root.visibleGames.length; j++) {
+        if (root.visibleGames[j].source === key) out.push(root.visibleGames[j])
+      }
+    }
+    return out
+  }
+  property bool gridMode: false
+  property int gridColumns: 1
   // The row whose launch arguments are being edited, and the field's text.
   property var argsTarget: null
   property string argsText: ""
@@ -78,7 +92,10 @@ Item {
   readonly property color themeBg: Commons.Color.background
   readonly property color themeFg: Commons.Color.foreground
   readonly property color themeAccent: Commons.Color.accent
-  readonly property color themeMuted: Commons.Color.muted
+  readonly property color themeMuted: Commons.Color.muted   // chrome only: chrome is not read
+  // The theme's muted token is #414868 here: 1.91:1 on the panel, under AA for text.
+  // 70 % of the foreground is the lowest alpha that clears 4.5:1 (4.64:1).
+  readonly property color themeDim: Qt.rgba(themeFg.r, themeFg.g, themeFg.b, 0.7)
   readonly property color themeUrgent: Commons.Color.urgent
   readonly property color surfaceBg: Qt.rgba(themeBg.r, themeBg.g, themeBg.b, 0.96)
   readonly property color lineColor: Qt.rgba(themeFg.r, themeFg.g, themeFg.b, 0.14)
@@ -203,6 +220,7 @@ Item {
     optionsJson = JSON.stringify(opts)
     foldersList = parseList(opts.folders)
     hiddenList = opts.hidden || []
+    gridMode = String(opts.view || "") === "cards"
     pendingRestore = true
     rescan()
   }
@@ -341,6 +359,7 @@ Item {
   // Ctrl+Up/Down walks section by section: a hundred rows is four presses of this
   // and one of nothing else.
   function moveSection(delta) {
+    if (root.gridMode) return
     var starts = root.sectionStarts()
     if (starts.length === 0) return
     var at = root.selectedIndex
@@ -367,6 +386,7 @@ Item {
   // Left folds the section the cursor is in, Right opens everything folded. The
   // sledgehammer on Right is deliberate: a fold is one click to undo anyway.
   function foldAtCursor(open) {
+    if (root.gridMode) return
     if (open) { root.openAllSections(); return }
     var game = root.listedGames[root.selectedIndex]
     if (game && root.collapsed.indexOf(game.source) < 0) root.toggleSection(game.source)
@@ -397,6 +417,22 @@ Item {
   function openFolder(game) {
     if (!game || !game.folder) return
     Quickshell.execDetached(["xdg-open", String(game.folder)])
+  }
+
+  // A grid moves in rows: up/down is one row of cards, left/right one card.
+  function moveGrid(step) {
+    var n = root.gridGames.length
+    if (n === 0) return
+    root.selectedIndex = root.selectedIndex < 0 ? 0
+      : Math.max(0, Math.min(n - 1, root.selectedIndex + step))
+    gridView.positionViewAtIndex(root.selectedIndex, GridView.Contain)
+  }
+
+  function setView(mode) {
+    root.gridMode = mode === "cards"
+    root.selectedIndex = -1
+    setProc.command = ["omarchy", "bar", "set", root.pluginId, "view", root.gridMode ? "cards" : "list"]
+    setProc.running = true
   }
 
   function foldAllSections() {
@@ -442,9 +478,11 @@ Item {
 
   // Enter plays the selected row; with a single match there is nothing to pick
   // first, so it plays that one.
+  function currentGames() { return root.gridMode ? root.gridGames : root.listedGames }
+
   function launchSelected() {
-    var game = root.listedGames[root.selectedIndex]
-    if (!game && root.listedGames.length === 1) game = root.listedGames[0]
+    var game = root.currentGames()[root.selectedIndex]
+    if (!game && root.currentGames().length === 1) game = root.currentGames()[0]
     if (!game) return
     // Enter plays a game and presses the row's own button on everything else
     // (Unpack, Install, Remove archive): the keys reach the whole list, not just
@@ -489,10 +527,10 @@ Item {
   // accent next to muted grey text says nothing. Three literals earnt their keep.
   function compatColor(game) {
     var tier = (game && game.compat) ? String(game.compat.tier || "") : ""
-    if (tier === "platinum" || tier === "gold") return "#8ec07c"
-    if (tier === "silver" || tier === "bronze") return "#e5c07b"
+    if (tier === "platinum" || tier === "gold") return root.themeAccent
+    if (tier === "silver" || tier === "bronze") return root.themeDim
     if (tier === "borked") return Commons.Color.urgent
-    return root.themeMuted
+    return root.themeDim
   }
 
   function compatWhy(game) {
@@ -654,7 +692,7 @@ Item {
     stderr: StdioCollector { id: setErr; waitForEnd: true }
     onExited: function(exitCode) {
       if (exitCode === 0) return
-      root.scanError = "could not save the folder setting (exit " + exitCode + ")"
+      root.scanError = "could not save the setting (exit " + exitCode + ")"
         + (setErr.text ? ": " + String(setErr.text).trim() : "")
     }
   }
@@ -813,7 +851,9 @@ Item {
   FloatingWindow {
     id: window
     title: "GameShelf"
-    implicitWidth: 560
+    // One width for both views: a grid has no text to measure itself against, and a
+    // grid that sizes from its own content opened the panel across the whole screen.
+    implicitWidth: 900
     implicitHeight: 620
     minimumSize: Qt.size(460, 380)
     color: root.themeBg
@@ -883,10 +923,19 @@ Item {
                 var n = root.games.length
                 return n + " game" + (n === 1 ? "" : "s") + " · grouped by launcher"
               }
-              color: root.themeMuted
+              color: root.themeDim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
             }
+          }
+
+          Button {
+            text: root.gridMode ? "List" : "Cards"
+            foreground: root.themeDim
+            tooltipText: root.gridMode
+              ? "One row per game, grouped by launcher"
+              : "Browse by picture: icons with the title under them"
+            onClicked: root.setView(root.gridMode ? "list" : "cards")
           }
 
           Button {
@@ -916,10 +965,12 @@ Item {
           // and the list, which is what the field is for.
           Keys.onUpPressed: function(event) {
             if (event.modifiers & Qt.ControlModifier) root.moveSection(-1)
+            else if (root.gridMode) root.moveGrid(-root.gridColumns)
             else root.moveSelection(-1)
           }
           Keys.onDownPressed: function(event) {
             if (event.modifiers & Qt.ControlModifier) root.moveSection(1)
+            else if (root.gridMode) root.moveGrid(root.gridColumns)
             else root.moveSelection(1)
           }
           Keys.onLeftPressed: function(event) {
@@ -927,12 +978,24 @@ Item {
             // not mean anything to a caret, so that is where fold-all lives.
             if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)) { root.foldAllSections(); event.accepted = true }
             else if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(false); event.accepted = true }
+            else if (root.gridMode) { root.moveGrid(-1); event.accepted = true }
             else event.accepted = false
           }
           Keys.onRightPressed: function(event) {
             if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)) { root.openAllSections(); event.accepted = true }
             else if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(true); event.accepted = true }
+            else if (root.gridMode) { root.moveGrid(1); event.accepted = true }
             else event.accepted = false
+          }
+          // The row's hover buttons, on the keyboard: none of these keys mean
+          // anything to a one-line field with Ctrl held.
+          Keys.onPressed: function(event) {
+            if (!(event.modifiers & Qt.ControlModifier)) return
+            var game = root.currentGames()[root.selectedIndex]
+            if (!game) return
+            if (event.key === Qt.Key_H) { root.hide(game); event.accepted = true }
+            else if (event.key === Qt.Key_O) { root.openFolder(game); event.accepted = true }
+            else if (event.key === Qt.Key_E) { root.askArgs(game); event.accepted = true }
           }
           Keys.onReturnPressed: root.launchSelected()
           Keys.onEnterPressed: root.launchSelected()
@@ -964,7 +1027,7 @@ Item {
           Layout.fillWidth: true
           spacing: Style.space(6)
           readonly property string key: root.hereSection()
-          visible: key !== ""
+          visible: !root.gridMode && key !== ""
 
           Image {
             readonly property string mark: root.sourceIcon(hereBar.key)
@@ -980,7 +1043,7 @@ Item {
             text: hereBar.key === "" ? ""
               : "\u25b4  " + (root.sectionLabels[hereBar.key] || hereBar.key)
                 + "  \u00b7  " + root.sectionCount(hereBar.key)
-            color: root.themeMuted
+            color: root.themeDim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             font.bold: true
@@ -990,6 +1053,99 @@ Item {
             cursorShape: Qt.PointingHandCursor
             enabled: hereBar.visible
             onTapped: root.toggleSection(hereBar.key)
+          }
+        }
+
+        // The same games as cards: a bigger picture, the title under it, for
+        // browsing rather than reading. Sections and folds are list ideas, so the
+        // grid is one flat run in section order.
+        GridView {
+          id: gridView
+          visible: root.gridMode
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          clip: true
+          cellWidth: Style.space(118)
+          cellHeight: Style.space(150)
+          model: root.gridGames
+          cacheBuffer: Style.space(300)
+          ScrollBar.vertical: ScrollBar {}
+          onWidthChanged: root.gridColumns = Math.max(1, Math.floor(width / cellWidth))
+          Component.onCompleted: root.gridColumns = Math.max(1, Math.floor(width / cellWidth))
+
+          delegate: Item {
+            id: card
+            width: gridView.cellWidth
+            height: gridView.cellHeight
+            readonly property var game: modelData
+
+            Rectangle {
+              anchors.fill: parent
+              anchors.margins: Style.space(4)
+              radius: Style.cornerRadius
+              color: (cardHover.hovered || root.selectedIndex === index)
+                ? Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.07)
+                : root.surfaceBg
+              border.color: root.selectedIndex === index ? root.themeAccent : root.lineColor
+              border.width: 1
+
+              HoverHandler { id: cardHover }
+              TapHandler { onTapped: root.launch(card.game) }
+
+              ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                spacing: Style.space(5)
+
+                Item {
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: Style.space(92)
+                  Image {
+                    anchors.centerIn: parent
+                    width: Style.space(88)
+                    height: Style.space(88)
+                    visible: !!card.game && !!(card.game.iconFile || card.game.iconName)
+                    source: {
+                      if (!card.game) return ""
+                      if (card.game.iconFile) return "file://" + card.game.iconFile
+                      if (card.game.iconName) return Quickshell.iconPath(card.game.iconName, true)
+                      return ""
+                    }
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    cache: true
+                  }
+                  // No picture: the same quiet tile the row uses, at card size.
+                  Rectangle {
+                    anchors.centerIn: parent
+                    width: Style.space(88)
+                    height: Style.space(88)
+                    visible: !(card.game && (card.game.iconFile || card.game.iconName))
+                    radius: Style.cornerRadius
+                    color: Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.06)
+                    Text {
+                      anchors.centerIn: parent
+                      text: card.game ? String(card.game.name || "?").trim().charAt(0).toUpperCase() : ""
+                      color: root.themeDim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.heading
+                    }
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: card.game ? String(card.game.name || card.game.id) : ""
+                  color: root.themeFg
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  horizontalAlignment: Text.AlignHCenter
+                  wrapMode: Text.Wrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                }
+              }
+            }
           }
         }
 
@@ -1003,6 +1159,7 @@ Item {
               contentY = Math.min(root.scrollMemory, Math.max(0, contentHeight - height))
             }
           }
+          visible: !root.gridMode
           Layout.fillWidth: true
           Layout.fillHeight: true
           clip: true
@@ -1044,7 +1201,7 @@ Item {
                 text: delegateRoot.isHeader
                   ? (root.folded(modelData.key) ? "\u25b8  " : "\u25be  ") + modelData.header + "  \u00b7  " + modelData.count
                   : ""
-                color: root.folded(modelData.key) ? root.themeMuted : root.themeAccent
+                color: root.folded(modelData.key) ? root.themeDim : root.themeAccent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 font.bold: true
@@ -1107,14 +1264,14 @@ Item {
                     anchors.fill: parent
                     visible: !iconSlot.hasArt
                     radius: Style.space(4)
-                    color: root.themeMuted
-                    opacity: 0.16
+                    // 16 % of the muted token was 1.09:1 — a tile you could not see.
+                    color: Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.06)
                   }
                   Text {
                     anchors.centerIn: parent
                     visible: !iconSlot.hasArt
                     text: iconSlot.g ? String(iconSlot.g.name || "?").trim().charAt(0).toUpperCase() : ""
-                    color: root.themeMuted
+                    color: root.themeDim
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
                   }
@@ -1161,18 +1318,31 @@ Item {
                   Text {
                     Layout.fillWidth: true
                     text: delegateRoot.game ? String(delegateRoot.game.detail || "") : ""
-                    color: root.themeMuted
+                    color: root.themeDim
                     font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
+                    font.pixelSize: Style.font.body
                     elide: Text.ElideRight
                   }
+                }
+
+                // What it takes on disk, right-aligned: a number to scan down a
+                // column, not the tail of an elided path. The theme font is
+                // monospace, so the digits already line up.
+                Text {
+                  visible: delegateRoot.game && !!delegateRoot.game.size
+                  Layout.preferredWidth: Style.space(62)
+                  horizontalAlignment: Text.AlignRight
+                  text: delegateRoot.game ? String(delegateRoot.game.size || "") : ""
+                  color: root.themeDim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
                 }
 
                 Text {
                   visible: delegateRoot.game && !!delegateRoot.game.status
                   text: delegateRoot.game ? String(delegateRoot.game.status || "") : ""
                   color: delegateRoot.game && delegateRoot.game.state === "failed"
-                    ? root.themeUrgent : root.themeMuted
+                    ? root.themeUrgent : root.themeDim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   elide: Text.ElideRight
@@ -1195,7 +1365,7 @@ Item {
                     ? delegateRoot.game.extraActions : []
                   Button {
                     text: String(modelData.label || "")
-                    foreground: root.themeMuted
+                    foreground: root.themeDim
                     bordered: true
                     tooltipText: String(modelData.label || "")
                     onClicked: {
@@ -1221,9 +1391,14 @@ Item {
                 // reversible in the same place, and only shown while you can see
                 // which row you are hiding.
                 Button {
-                  visible: rowHover.hovered && delegateRoot.game !== null
+                  // Always in the layout: visible:false made RowLayout re-elide the
+                  // name on hover, so the text moved under the cursor.
+                  visible: delegateRoot.game !== null
+                  enabled: rowHover.hovered
+                  opacity: rowHover.hovered ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: 120 } }
                   text: "Hide"
-                  foreground: root.themeMuted
+                  foreground: root.themeDim
                   tooltipText: "Hide this row from the list"
                   onClicked: root.hide(delegateRoot.game)
                 }
@@ -1231,9 +1406,12 @@ Item {
                 // Saves, mods, logs: the folder the game lives in, opened where you
                 // can see the row that names it.
                 Button {
-                  visible: rowHover.hovered && !!delegateRoot.game && !!delegateRoot.game.folder
+                  visible: !!delegateRoot.game && !!delegateRoot.game.folder
+                  enabled: rowHover.hovered
+                  opacity: rowHover.hovered ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: 120 } }
                   text: "Folder"
-                  foreground: root.themeMuted
+                  foreground: root.themeDim
                   tooltipText: "Open " + (delegateRoot.game ? delegateRoot.game.folder : "")
                   onClicked: root.openFolder(delegateRoot.game)
                 }
@@ -1241,10 +1419,13 @@ Item {
                 // Steam keeps launch options per game; a row that starts a real argv
                 // gets the same, on the end of that argv.
                 Button {
-                  visible: rowHover.hovered && !!delegateRoot.game && !!delegateRoot.game.launch
+                  visible: !!delegateRoot.game && !!delegateRoot.game.launch
                            && String(delegateRoot.game.launch[0] || "").charAt(0) === "/"
+                  enabled: rowHover.hovered
+                  opacity: rowHover.hovered ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: 120 } }
                   text: "Args"
-                  foreground: root.themeMuted
+                  foreground: root.themeDim
                   tooltipText: delegateRoot.game && delegateRoot.game.args
                     ? "Arguments: " + delegateRoot.game.args : "Add launch arguments"
                   onClicked: root.askArgs(delegateRoot.game)
@@ -1256,7 +1437,7 @@ Item {
                 Button {
                   visible: delegateRoot.game !== null && delegateRoot.game.engine !== undefined
                   text: root.engineLabel(delegateRoot.game)
-                  foreground: root.themeMuted
+                  foreground: root.themeDim
                   bordered: true
                   tooltipText: delegateRoot.game && delegateRoot.game.engineChoice === "auto"
                     ? "Auto — currently " + root.engineLabel(delegateRoot.game) + ", click to change"
@@ -1289,7 +1470,7 @@ Item {
           horizontalAlignment: Text.AlignHCenter
           topPadding: Style.space(20)
           text: "Nothing found in the sources you selected."
-          color: root.themeMuted
+          color: root.themeDim
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
         }
@@ -1303,7 +1484,7 @@ Item {
 
           Text {
             text: "Folders"
-            color: root.themeMuted
+            color: root.themeDim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
           }
@@ -1343,7 +1524,7 @@ Item {
                   Text {
                     Layout.preferredWidth: Style.space(16)
                     text: String.fromCodePoint(0x00D7)
-                    color: removeHover.hovered ? root.themeUrgent : root.themeMuted
+                    color: removeHover.hovered ? root.themeUrgent : root.themeDim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
                     horizontalAlignment: Text.AlignHCenter
@@ -1423,7 +1604,7 @@ Item {
               text: root.removeWhat === "game"
                 ? "This deletes the unpacked game folder, not the download. Enter takes the trash, Del deletes."
                 : "The unpacked game stays; only the download is removed. Enter takes the trash, Del deletes."
-              color: root.themeMuted
+              color: root.themeDim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
@@ -1508,7 +1689,7 @@ Item {
             Text {
               Layout.fillWidth: true
               text: "Added to the end of this game's own command line; empty removes them."
-              color: root.themeMuted
+              color: root.themeDim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap

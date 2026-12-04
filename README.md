@@ -96,6 +96,12 @@ the download on a row whose only button is that. With a single match Enter takes
 that one. In the remove dialog Enter sends the archive to the trash, `Del` deletes
 it for good, Escape cancels.
 
+The second line of a row is drawn at body size in 70 % of the foreground rather than
+at the theme's muted token: muted is `#414868` on this theme, 1.91:1 on the panel — under
+half of the 4.5:1 body text needs — while 70 % of the foreground is 4.64:1. Hierarchy
+comes from colour, not from two pixels. A game's size is its own right-aligned column
+instead of the tail of an elided path, so the number you scan for is always there.
+
 `Ctrl+↑`/`Ctrl+↓` jump section by section, `Ctrl+←` folds the section the cursor is
 in, `Ctrl+→` opens everything folded, and `Ctrl+Shift+←` folds every section that has
 rows — the fastest way to the top of a hundred rows. `Ctrl+Shift+→` opens them all
@@ -104,10 +110,13 @@ a section's own header has scrolled away, a strip under the filter names the
 section you are inside (with its icon and count) so you always know where you are;
 clicking that strip folds the section.
 
-A row shows a hover-only **Hide** that remembers the row in `hiddenIds`, and a
+A row shows a **Hide** that remembers the row in `hiddenIds`, and a
 **Folder** that opens the game's own folder — saves, mods and logs live in there, and
 the panel already names the path. A row with no picture shows its initial on a quiet
-square rather than nothing, so every row starts on the same edge. Reopening the panel
+square rather than nothing, so every row starts on the same edge. Both keep their slot
+in the row when the pointer is elsewhere and fade in on hover, so the name does not
+re-elide under the cursor, and the keys do the same work without a mouse: `Ctrl+H`
+hides, `Ctrl+O` opens the folder, `Ctrl+E` edits the arguments. Reopening the panel
 comes back to where the list was.
 
 The top section, **Recent**, repeats the ten games you played last, newest first.
@@ -202,6 +211,13 @@ python3 scan-games.py --args '{"id": "file:/home/me/Games/Foo/foo.exe", "args": 
 A launcher row (`steam://`, `xdg-open`, `gtk-launch`, Lutris) takes none of ours:
 Steam and the desktop entry own that command line, and arguments appended to a URL
 are arguments to nothing. An unbalanced quote is refused rather than half-written.
+
+**Cards, if you would rather look than read.** The header's **Cards** button turns the
+list into a grid: the game's own picture at 88 px with the title under it, seven to a
+row at the default width. It is one flat run in section order — folding is a list
+idea, so a folded section is still browsable here — and the arrow keys move a card at
+a time (up/down a row, left/right one card). The choice is the `view` setting, so it
+is the same on the next open. A game with no picture shows its initial at card size.
 
 **One section at a time.** A section header is the fold control: click `Steam` and
 its rows go away, its count stays, and the caret turns to `▸`. Each header carries

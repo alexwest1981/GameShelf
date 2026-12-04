@@ -1652,9 +1652,10 @@ def scan(opts):
         g["bytes"] = int(entry["b"])
         # A download already prints the size the classifier measured; two numbers for
         # one file is how you stop trusting both.
+        # The size is its own column in the panel now, so it is not repeated in the
+        # detail line: one number, in the place you scan for it.
         if not str(g.get("action") or "").startswith(("Unpack", "Install")):
             g["size"] = human_bytes(g["bytes"])
-            g["detail"] = (g["detail"] + " · " if g["detail"] else "") + g["size"]
     # A download's size is its file's, and it costs one stat: the rows that point at
     # an archive carry the number the filter needs.
     for g in games:

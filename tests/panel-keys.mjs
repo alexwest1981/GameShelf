@@ -32,6 +32,8 @@ const bodies = {
   hereSection: block("function hereSection() {"),
   launchSelected: block("function launchSelected() {"),
   foldAll: block("function foldAllSections() {"),
+  gridGames: block("readonly property var gridGames: {"),
+  moveGrid: block("function moveGrid(step) {"),
   openAll: block("function openAllSections() {"),
 };
 
@@ -65,6 +67,8 @@ const rows = () => fn(bodies.rows, ["visibleGames", "sectionOrder", "sectionLabe
 const listed = () => fn(bodies.listedGames, ["root"], [state]);
 const move = (d) => fn(bodies.moveSelection, ["root", "ListView", "listView", "delta"],
   [state, ListView, { positionViewAtIndex() {} }, d]);
+// Enter reads whichever view is up; the list is the default here.
+state.currentGames = () => listed();
 const enter = () => fn(bodies.launchSelected, ["root"], [state]);
 const starts = () => fn(bodies.sectionStarts, ["root"], [state]);
 const jump = (d) => fn(bodies.moveSection, ["root", "delta", "ListView", "listView"],
@@ -275,4 +279,25 @@ assert(tooltip([{ launch: ["a"], source: "steam", played: 4500 }], "", 1, played
   === "GameShelf — 1 game (1 Steam) · 1h 15m played",
   "played in the tooltip: " + tooltip([{ launch: ["a"], source: "steam", played: 4500 }], "", 1, playedText));
 
-console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip, fold all, played");
+// 12. The grid is one flat run in section order and ignores folds; its index maps to
+//     gridGames, so Enter on card 3 must not read row 3 of the list.
+const gridFn = new Function("root", bodies.gridGames);
+const gridRoot = { sectionOrder: ["steam", "folders"], visibleGames: [
+  { name: "F1", source: "folders" }, { name: "S1", source: "steam" }, { name: "F2", source: "folders" }] };
+assert(gridFn(gridRoot).map((g) => g.name).join(",") === "S1,F1,F2",
+  "grid order follows sectionOrder: " + gridFn(gridRoot).map((g) => g.name));
+const moved = [];
+const GridView = { Contain: 0 };
+const moveGrid = new Function("root", "gridView", "step", "GridView", bodies.moveGrid);
+const gridNav = { gridGames: [{}, {}, {}, {}, {}], selectedIndex: 1 };
+moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, 1, GridView);
+assert(gridNav.selectedIndex === 2 && moved[0] === 2, "down one card: " + gridNav.selectedIndex);
+moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, -1, GridView);
+gridNav.selectedIndex = 0;
+moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, -1, GridView);
+assert(gridNav.selectedIndex === 0, "the first card is the end of the line: " + gridNav.selectedIndex);
+gridNav.selectedIndex = 4;
+moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, 1, GridView);
+assert(gridNav.selectedIndex === 4, "and so is the last: " + gridNav.selectedIndex);
+
+console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip, fold all, played, grid");

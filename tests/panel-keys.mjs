@@ -1,0 +1,303 @@
+// The panel's keyboard selection, checked without a shell: the expressions are
+// read out of Panel.qml and run here, so this tests the shipped text and not a
+// copy of it. QML has no other test, and the row/cursor mapping is the one place
+// it can go silently wrong (a per-section index looks right and highlights the
+// wrong row).
+import { readFileSync } from "node:fs";
+
+const src = readFileSync(new URL("../Panel.qml", import.meta.url), "utf8");
+
+function block(marker) {
+  const at = src.indexOf(marker);
+  if (at < 0) throw new Error("marker not found: " + marker);
+  const open = src.indexOf("{", at + marker.length - 1);
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(open + 1, i);
+    }
+  }
+  throw new Error("unbalanced block: " + marker);
+}
+
+const bodies = {
+  visibleGames: block("readonly property var visibleGames: {"),
+  rows: block("readonly property var rows: {"),
+  listedGames: block("readonly property var listedGames: {"),
+  moveSelection: block("function moveSelection(delta) {"),
+  sectionStarts: block("function sectionStarts() {"),
+  moveSection: block("function moveSection(delta) {"),
+  hereSection: block("function hereSection() {"),
+  launchSelected: block("function launchSelected() {"),
+  foldAll: block("function foldAllSections() {"),
+  gridGames: block("readonly property var gridGames: {"),
+  moveGrid: block("function moveGrid(step) {"),
+  openAll: block("function openAllSections() {"),
+};
+
+const ListView = { Contain: 0 };
+const state = {
+  // Deliberately not in section order: folders first, steam last.
+  games: [
+    { id: "file:/f/b", name: "Bravo", source: "folders", launch: ["x"] },
+    { id: "file:/f/a", name: "Alpha", source: "folders", launch: ["x"] },
+    { id: "desktop:d", name: "Desk", source: "desktop", launch: ["x"] },
+    { id: "steam:1", name: "Valve One", source: "steam", launch: ["x"] },
+    { id: "steam:2", name: "Valve Two", source: "steam", launch: ["x"] },
+  ],
+  filter: "",
+  collapsed: [],
+  selectedIndex: -1,
+  sectionOrder: ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"],
+  sectionLabels: { steam: "Steam", desktop: "Desktop", folders: "Folders" },
+  launched: [],
+  acted: [],
+};
+state.launch = (g) => state.launched.push(g.name);
+state.act = (g) => state.acted.push(g.name);
+// The panel's own rule: a fold only counts while nothing is being filtered.
+state.folded = (key) => state.filter.trim() === "" && state.collapsed.indexOf(key) >= 0;
+
+const fn = (body, names, values) => new Function(...names, body)(...values);
+const visible = () => fn(bodies.visibleGames, ["filter", "games"], [state.filter, state.games]);
+const rows = () => fn(bodies.rows, ["visibleGames", "sectionOrder", "sectionLabels", "root"],
+  [visible(), state.sectionOrder, state.sectionLabels, state]);
+const listed = () => fn(bodies.listedGames, ["root"], [state]);
+const move = (d) => fn(bodies.moveSelection, ["root", "ListView", "listView", "delta"],
+  [state, ListView, { positionViewAtIndex() {} }, d]);
+// Enter reads whichever view is up; the list is the default here.
+state.currentGames = () => listed();
+const enter = () => fn(bodies.launchSelected, ["root"], [state]);
+const starts = () => fn(bodies.sectionStarts, ["root"], [state]);
+const jump = (d) => fn(bodies.moveSection, ["root", "delta", "ListView", "listView"],
+  [state, d, ListView, { positionViewAtIndex() {} }]);
+const here = (at) => fn(bodies.hereSection, ["root", "listView"],
+  [state, { contentY: 0, indexAt: () => at }]);
+state.moveSelection = (d) => move(d);
+state.moveSection = (d) => jump(d);
+state.sectionStarts = () => starts();
+
+// In QML these are properties of root; here they are getters on the stub.
+Object.defineProperty(state, "visibleGames", { get: visible });
+Object.defineProperty(state, "rows", { get: rows });
+Object.defineProperty(state, "listedGames", { get: listed });
+
+const assert = (ok, msg) => { if (!ok) { console.error("FAIL: " + msg); process.exit(1); } };
+
+// 1. `pos` is a global index over the visual (section) order, not a per-section
+//    one, and listedGames is that same order.
+const games = rows().filter((row) => row.game);
+assert(games.length === 5, "five game rows, got " + games.length);
+assert(games.every((row, i) => row.pos === i), "pos runs 0..n-1: " + games.map((g) => g.pos));
+assert(games.map((r) => r.game.name).join(",") === "Valve One,Valve Two,Desk,Bravo,Alpha",
+  "rows follow sectionOrder: " + games.map((r) => r.game.name));
+assert(listed().map((g) => g.name).join(",") === games.map((r) => r.game.name).join(","),
+  "listedGames is the visual order");
+
+// 2. Every cursor position highlights exactly one row, and it is the right one.
+for (let i = 0; i < listed().length; i++) {
+  state.selectedIndex = i;
+  const hit = rows().filter((row) => row.game && row.pos === state.selectedIndex);
+  assert(hit.length === 1 && hit[0].game === listed()[i],
+    "index " + i + " highlights one row: " + JSON.stringify(hit));
+}
+
+// 3. Arrow keys: first Down picks the first game, ends clamp, Up from nothing
+//    picks the last one.
+state.selectedIndex = -1;
+move(1); assert(state.selectedIndex === 0, "down from nothing -> 0, got " + state.selectedIndex);
+move(-1); assert(state.selectedIndex === 0, "up at the top clamps, got " + state.selectedIndex);
+move(9); assert(state.selectedIndex === 4, "down past the end clamps, got " + state.selectedIndex);
+state.selectedIndex = -1;
+move(-1); assert(state.selectedIndex === 4, "up from nothing -> last, got " + state.selectedIndex);
+
+// 4. Enter plays the selected row.
+state.selectedIndex = 2;
+enter();
+assert(state.launched.join(",") === "Desk", "enter plays the selected row: " + state.launched);
+
+// 5. Filter: two matches with no cursor plays nothing, one match plays itself.
+state.filter = "valve";
+state.selectedIndex = -1;
+assert(listed().length === 2, "two valve games, got " + listed().length);
+enter();
+assert(state.launched.length === 1, "no launch with two matches and no selection");
+move(1); enter();
+assert(state.launched[1] === "Valve One", "filtered selection targets the first match: " + state.launched);
+
+state.filter = "alpha";
+state.selectedIndex = -1;
+enter();
+assert(state.launched[2] === "Alpha", "a single match plays on enter: " + state.launched);
+
+state.filter = "nothing matches this";
+state.selectedIndex = -1;
+assert(listed().length === 0, "no rows for no match");
+move(1); assert(state.selectedIndex === -1, "no selection without rows");
+enter(); assert(state.launched.length === 3, "enter does nothing without rows");
+
+// 5b. Filter syntax: -word hides what it names, src:<source> keeps one source,
+// every token has to match.
+state.filter = "-valve";
+state.selectedIndex = -1;
+assert(!listed().some((g) => g.source === "steam"), "-valve hides the steam rows: " + listed().map((g) => g.name));
+assert(listed().length === 3, "everything else stays, got " + listed().length);
+state.filter = "src:steam";
+assert(listed().map((g) => g.name).join(",") === "Valve One,Valve Two", "src:steam: " + listed().map((g) => g.name));
+state.filter = "src:desktop valve";
+assert(listed().length === 0, "src:desktop keeps only desktop, so valve matches nothing");
+state.filter = "valve -two";
+assert(listed().map((g) => g.name).join(",") === "Valve One", "a hidden word drops one match: " + listed().map((g) => g.name));
+
+// 5c. size:>2gb compares the bytes the row carries, in either direction, and a row
+//     with no number matches neither — "unknown" is not "small".
+state.games[0].bytes = 6 * 1073741824;      // Bravo, 6 GB
+state.games[1].bytes = 300 * 1048576;       // Alpha, 300 MB
+state.filter = "size:>2gb";
+assert(listed().map((g) => g.name).join(",") === "Bravo", "size:>2gb: " + listed().map((g) => g.name));
+state.filter = "size:<500mb";
+assert(listed().map((g) => g.name).join(",") === "Alpha", "size:<500mb: " + listed().map((g) => g.name));
+state.filter = "size:>2gb size:<10gb";
+assert(listed().length === 1, "both bounds apply: " + listed().map((g) => g.name));
+state.filter = "size:";
+assert(listed().length === 0, "an empty size: matches nothing rather than everything");
+state.filter = "";
+
+// 6. Enter presses the row's own button on a row that has nothing to play
+//    (Unpack, Install, Remove archive) instead of doing nothing.
+state.filter = "";
+const pack = { id: "file:/f/pack", name: "Pack", source: "folders", launch: [],
+               action: "Unpack", run: ["x"] };
+state.games.push(pack);
+state.selectedIndex = listed().indexOf(pack);
+assert(state.selectedIndex >= 0, "the action row is listed");
+enter();
+assert(state.acted.join(",") === "Pack", "enter presses the row's button: " + state.acted);
+assert(state.launched.length === 3, "an action row does not launch anything");
+state.games.pop();
+
+// 7. A folded section keeps its header and its count, drops its rows, and `pos`
+//    plus listedGames close the gap — the cursor must never point at a hidden row.
+state.filter = "";
+state.collapsed = ["folders"];
+const foldedHeaders = rows().filter((r) => r.header !== undefined);
+assert(foldedHeaders.map((h) => h.header + ":" + h.count).join(",") === "Steam:2,Desktop:1,Folders:2",
+  "a folded section keeps its header and count: " + JSON.stringify(foldedHeaders));
+assert(!rows().some((r) => r.game && r.game.source === "folders"), "folded rows are gone");
+assert(listed().map((g) => g.name).join(",") === "Valve One,Valve Two,Desk",
+  "listedGames closes the gap: " + listed().map((g) => g.name));
+assert(rows().filter((r) => r.game).every((r, i) => r.pos === i), "pos renumbers after a fold");
+// A filter outranks a fold: searching is a request to see the hits inside it.
+state.filter = "alpha";
+assert(listed().length === 1, "a filter opens a folded section: " + listed().length);
+state.filter = "";
+state.collapsed = [];
+assert(listed().length === 5, "unfolding brings the rows back: " + listed().length);
+
+// 8. Ctrl+Up/Down lands on the first row of each section, clamps at both ends, and
+//    a fold shortens the walk instead of pointing into a hidden section.
+state.filter = "";
+state.collapsed = [];
+state.selectedIndex = -1;
+assert(starts().join(",") === "0,2,3", "section starts: " + starts());
+jump(1); assert(state.selectedIndex === 0, "down from nothing -> first section: " + state.selectedIndex);
+jump(1); assert(state.selectedIndex === 2, "down -> desktop: " + state.selectedIndex);
+jump(1); assert(state.selectedIndex === 3, "down -> folders: " + state.selectedIndex);
+jump(1); assert(state.selectedIndex === 3, "down in the last section stays: " + state.selectedIndex);
+jump(-1); assert(state.selectedIndex === 2, "up -> desktop: " + state.selectedIndex);
+jump(-1); jump(-1); assert(state.selectedIndex === 0, "up -> steam, then clamps: " + state.selectedIndex);
+state.collapsed = ["folders"];
+assert(starts().join(",") === "0,2", "a fold drops its start: " + starts());
+jump(9); assert(state.selectedIndex === 2, "the walk ends on the last open section: " + state.selectedIndex);
+state.collapsed = [];
+
+// 9. The strip above the list names a section only while that section's own header
+//    is off screen; a header on top must not be said twice.
+assert(here(0) === "", "a header on top says nothing: " + here(0));
+assert(here(1) === "steam", "a game on top names its section: " + here(1));
+assert(here(-1) === "", "an empty view names nothing: " + here(-1));
+
+// 10. The bar's tooltip is the only place the widget says what its number is made
+//     of; read out of BarWidget.qml so the shipped text is what runs here.
+const barSrc = readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8");
+function barBlock(marker) {
+  const at = barSrc.indexOf(marker);
+  if (at < 0) throw new Error("marker not found in BarWidget.qml: " + marker);
+  const open = barSrc.indexOf("{", at + marker.length - 1);
+  let depth = 0;
+  for (let i = open; i < barSrc.length; i++) {
+    if (barSrc[i] === "{") depth++;
+    else if (barSrc[i] === "}") {
+      depth--;
+      if (depth === 0) return barSrc.slice(open + 1, i);
+    }
+  }
+  throw new Error("unbalanced block in BarWidget.qml: " + marker);
+}
+const playedText = new Function("seconds", barBlock("function playedText(seconds) {"));
+assert(playedText(30) === "" && playedText(600) === "10m" && playedText(7200) === "2h",
+  "played time reads as a duration: " + [playedText(30), playedText(600), playedText(7200)]);
+const tooltip = new Function("games", "scanError", "gameCount", "playedText",
+  barBlock("readonly property string tooltip: {"));
+assert(tooltip([{ launch: ["a"], source: "steam" }], "", 1, playedText) === "GameShelf — 1 game (1 Steam)",
+  "one game, one source: " + tooltip([{ launch: ["a"], source: "steam" }], "", 1, playedText));
+const mixed = [
+  { launch: ["a"], source: "folders" },
+  { launch: [], source: "folders" },          // a download is a row, not a game
+  { launch: ["b"], source: "steam" },
+];
+assert(tooltip(mixed, "", 2, playedText) === "GameShelf — 2 games (1 Folders · 1 Steam)",
+  "the count and its make-up agree: " + tooltip(mixed, "", 2, playedText));
+assert(tooltip([], "scan failed", 0, playedText) === "GameShelf — scan failed",
+  "a failed scan says so instead of counting: " + tooltip([], "scan failed", 0, playedText));
+assert(tooltip([], "", 0, playedText) === "GameShelf — no games found", "nothing found: " + tooltip([], "", 0, playedText));
+// A Recent row is the same game again: it must not be counted twice.
+const count = new Function("games", barBlock("readonly property int gameCount: {"));
+assert(count(mixed) === 2, "two launchable rows, got " + count(mixed));
+assert(count(mixed.concat([{ launch: ["b"], source: "recent", dupeOf: "steam:1" }])) === 2,
+  "a recent duplicate is not a second game: " + count(mixed.concat([{ launch: ["b"], source: "recent", dupeOf: "steam:1" }])));
+
+// 11. Fold everything folds the sections that have rows and nothing else: writing an
+//     empty section into the file would be a fold waiting to surprise you later.
+const foldAll = new Function("root", bodies.foldAll);
+const openAll = new Function("root", bodies.openAll);
+const writes = [];
+const fakeRoot = {
+  sectionOrder: ["recent", "steam", "folders", "lutris"],
+  sectionCount: (k) => ({ recent: 1, steam: 2, folders: 3, lutris: 0 })[k],
+  collapsed: ["steam"],
+  setCollapsed: (list) => writes.push(list),
+};
+foldAll(Object.assign({}, fakeRoot));
+assert(JSON.stringify(writes[0]) === '["recent","steam","folders"]', "fold all: " + JSON.stringify(writes[0]));
+openAll(Object.assign({}, fakeRoot));
+assert(JSON.stringify(writes[1]) === "[]", "open all clears every fold: " + JSON.stringify(writes[1]));
+// Played time on the tooltip is the sum of the rows, duplicates excluded.
+assert(tooltip([{ launch: ["a"], source: "steam", played: 4500 }], "", 1, playedText)
+  === "GameShelf — 1 game (1 Steam) · 1h 15m played",
+  "played in the tooltip: " + tooltip([{ launch: ["a"], source: "steam", played: 4500 }], "", 1, playedText));
+
+// 12. The grid is one flat run in section order and ignores folds; its index maps to
+//     gridGames, so Enter on card 3 must not read row 3 of the list.
+const gridFn = new Function("root", bodies.gridGames);
+const gridRoot = { sectionOrder: ["steam", "folders"], visibleGames: [
+  { name: "F1", source: "folders" }, { name: "S1", source: "steam" }, { name: "F2", source: "folders" }] };
+assert(gridFn(gridRoot).map((g) => g.name).join(",") === "S1,F1,F2",
+  "grid order follows sectionOrder: " + gridFn(gridRoot).map((g) => g.name));
+const moved = [];
+const GridView = { Contain: 0 };
+const moveGrid = new Function("root", "gridView", "step", "GridView", bodies.moveGrid);
+const gridNav = { gridGames: [{}, {}, {}, {}, {}], selectedIndex: 1 };
+moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, 1, GridView);
+assert(gridNav.selectedIndex === 2 && moved[0] === 2, "down one card: " + gridNav.selectedIndex);
+moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, -1, GridView);
+gridNav.selectedIndex = 0;
+moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, -1, GridView);
+assert(gridNav.selectedIndex === 0, "the first card is the end of the line: " + gridNav.selectedIndex);
+gridNav.selectedIndex = 4;
+moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, 1, GridView);
+assert(gridNav.selectedIndex === 4, "and so is the last: " + gridNav.selectedIndex);
+
+console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip, fold all, played, grid");

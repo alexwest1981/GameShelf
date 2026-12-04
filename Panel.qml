@@ -24,19 +24,55 @@ Item {
   property var games: []
   property bool scanning: false
   property string scanError: ""
+  // What the panel was asked to do and could not (a launch, a background pass).
+  // Kept apart from scanError, which every scan replaces.
+  property string actionError: ""
+  readonly property string shownError: scanError !== "" ? scanError : actionError
+  property string launchName: ""
+  // Bumped whenever the scanner's JSON shape changes in a way this panel would
+  // misread; the scanner sends its own and a mismatch is said out loud.
+  readonly property int helperSchema: 2
 
   // A scan never lists an archive itself (a cold 16 GB rar would hold the panel
   // for half a minute). It reports how many downloads are still unclassified,
   // then one background pass answers them and we rescan.
   property int pendingClassify: 0
-  property bool classifyRunning: false
   property bool classifyTried: false
   // Rows with no picture of their own: one out-of-band pass asks Steam, so a
   // panel open never waits on the network.
   property int pendingCovers: 0
   property bool coversTried: false
+  property int compatStale: 0
+  property bool compatTried: false
+  property int sizeStale: 0
+  property bool sizeTried: false
+  // The ids hidden from the list, as the bar has them: the panel writes this list,
+  // never the scanner's file.
+  property var hiddenList: []
+  // How far down the list you were when it closed, so the next open starts there.
+  property real scrollMemory: 0
+  property bool pendingRestore: false
+  // One flat run in section order: the grid's model. Folds are a list idea, so a
+  // folded section is still browsable here.
+  readonly property var gridGames: {
+    var out = []
+    for (var i = 0; i < root.sectionOrder.length; i++) {
+      var key = root.sectionOrder[i]
+      for (var j = 0; j < root.visibleGames.length; j++) {
+        if (root.visibleGames[j].source === key) out.push(root.visibleGames[j])
+      }
+    }
+    return out
+  }
+  property bool gridMode: false
+  property int gridColumns: 1
+  // The row whose launch arguments are being edited, and the field's text.
+  property var argsTarget: null
+  property string argsText: ""
   // The row whose Remove archive was pressed, waiting for trash-or-delete.
   property var removeTarget: null
+  // What the dialog is about: the download ("archive") or the game we unpacked.
+  property string removeWhat: "archive"
 
   readonly property bool hasBusy: {
     for (var i = 0; i < games.length; i++) if (games[i].state === "running") return true
@@ -49,11 +85,17 @@ Item {
 
   readonly property string pluginId: "io.github.alexwest1981.gameshelf"
   readonly property string helper: Qt.resolvedUrl("scan-games.py").toString().replace("file://", "")
+  // Says so when a launched game never opens a window: the panel closes either way,
+  // so without this "nothing happened" is silent.
+  readonly property string watcher: Qt.resolvedUrl("bin/game-watch.sh").toString().replace("file://", "")
 
   readonly property color themeBg: Commons.Color.background
   readonly property color themeFg: Commons.Color.foreground
   readonly property color themeAccent: Commons.Color.accent
-  readonly property color themeMuted: Commons.Color.muted
+  readonly property color themeMuted: Commons.Color.muted   // chrome only: chrome is not read
+  // The theme's muted token is #414868 here: 1.91:1 on the panel, under AA for text.
+  // 70 % of the foreground is the lowest alpha that clears 4.5:1 (4.64:1).
+  readonly property color themeDim: Qt.rgba(themeFg.r, themeFg.g, themeFg.b, 0.7)
   readonly property color themeUrgent: Commons.Color.urgent
   readonly property color surfaceBg: Qt.rgba(themeBg.r, themeBg.g, themeBg.b, 0.96)
   readonly property color lineColor: Qt.rgba(themeFg.r, themeFg.g, themeFg.b, 0.14)
@@ -64,32 +106,76 @@ Item {
     return families[0] || "sans-serif"
   }
 
-  readonly property var sectionOrder: ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"]
+  readonly property var sectionOrder: ["recent", "steam", "shortcuts", "lutris", "heroic", "desktop", "folders"]
   readonly property var sectionLabels: ({
-    steam: "Steam", shortcuts: "Steam shortcuts", lutris: "Lutris",
+    recent: "Recent", steam: "Steam", shortcuts: "Steam shortcuts", lutris: "Lutris",
     heroic: "Heroic", desktop: "Desktop", folders: "Folders"
   })
 
   // The filter narrows what the list shows; sections without a hit drop out
   // by themselves because rows skips empty ones.
   property string filter: ""
+  // Sections folded away, by source key. Kept in a file beside the engine choices:
+  // a fold that forgets itself on the next open is not worth a click.
+  property var collapsed: []
+  // Keyboard selection: an index into listedGames (the order the list shows),
+  // -1 is "nothing picked". Hover does not write it — it is keyboard state.
+  property int selectedIndex: -1
+  // What the bar icon counts. A scan that changes it tells the widget to
+  // recount, or the number stays stale until the shell restarts.
+  property int knownLaunchable: -1
   readonly property var visibleGames: {
-    var q = filter.trim().toLowerCase()
-    if (q === "") return games
+    // -word hides what it names, src:steam keeps one source, anything else is a
+    // substring of name/detail/source. Every token has to match.
+    var raw = String(filter).trim().toLowerCase().split(/\s+/)
+    var use = []
+    for (var t = 0; t < raw.length; t++) if (raw[t] !== "") use.push(raw[t])
+    if (use.length === 0) return games
     return games.filter(function(g) {
-      return (String(g.name) + " " + String(g.detail) + " " + String(g.source)).toLowerCase().indexOf(q) >= 0
+      var hay = (String(g.name) + " " + String(g.detail) + " " + String(g.source)).toLowerCase()
+      for (var i = 0; i < use.length; i++) {
+        var tok = use[i]
+        if (tok.indexOf("src:") === 0) { if (String(g.source) !== tok.slice(4)) return false }
+        else if (tok.indexOf("size:") === 0) {
+          // size:>5gb, size:<500mb: a question about the disk, answered by the
+          // number the row already carries.
+          var m = /^size:([<>])([0-9.]+)([gmk]?)b?$/.exec(tok)
+          if (!m) return false
+          var want = parseFloat(m[2]) * (({ g: 1073741824, m: 1048576, k: 1024 })[m[3]] || 1)
+          var have = Number(g.bytes || 0)
+          if (!have) return false        // a row with no number is not smaller than anything
+          if (m[1] === ">" ? !(have > want) : !(have < want)) return false
+        }
+        else if (tok.charAt(0) === "-" && tok.length > 1) { if (hay.indexOf(tok.slice(1)) >= 0) return false }
+        else if (hay.indexOf(tok) < 0) return false
+      }
+      return true
     })
   }
 
   // Section header + game rows flattened into one model for a single ListView.
   readonly property var rows: {
     var out = []
+    var pos = 0
     for (var i = 0; i < sectionOrder.length; i++) {
       var key = sectionOrder[i]
       var mine = visibleGames.filter(function(g) { return g.source === key })
       if (mine.length === 0) continue
-      out.push({ header: sectionLabels[key], count: mine.length })
-      for (var j = 0; j < mine.length; j++) out.push({ game: mine[j] })
+      out.push({ header: sectionLabels[key], count: mine.length, key: key })
+      // A folded section keeps its header and its count, and nothing else.
+      if (root.folded(key)) continue
+      for (var j = 0; j < mine.length; j++) out.push({ game: mine[j], pos: pos++ })
+    }
+    return out
+  }
+
+  // The games in the order the rows show them (section order, not the scanner's
+  // alphabetical one). A row's `pos` is an index into this, so the arrow keys and
+  // the highlight always mean the same row.
+  readonly property var listedGames: {
+    var out = []
+    for (var r = 0; r < root.rows.length; r++) {
+      if (root.rows[r].game) out.push(root.rows[r].game)
     }
     return out
   }
@@ -98,10 +184,12 @@ Item {
   property string optionsJson: ""
 
   function defaultOptions() {
+    // The manifest owns the defaults (it also seeds shell.json). No literals
+    // here: a key it does not name is left out and the scanner answers it.
     var d = (manifest && manifest.barWidget && manifest.barWidget.defaults) || {}
     return {
-      sources: d.sources || "steam,shortcuts,lutris,heroic,desktop,folders",
-      folders: d.folders || "~/Downloads,~/Games",
+      sources: d.sources,
+      folders: d.folders,
       hidden: []
     }
   }
@@ -110,7 +198,15 @@ Item {
     opened = true
     classifyTried = false
     coversTried = false
+    compatTried = false
     removeTarget = null
+    // A panel closed while the remove dialog was up would otherwise reopen with
+    // that dialog over an empty target and nothing to remove.
+    removeConfirm.visible = false
+    argsDialog.visible = false
+    actionError = ""
+    selectedIndex = -1
+    filterField.text = ""   // a launcher opens on a fresh search, not last one's
     var opts = defaultOptions()
     try {
       var given = JSON.parse(String(payloadJson || ""))
@@ -123,11 +219,39 @@ Item {
     } catch (e) { /* empty payload: defaults are fine */ }
     optionsJson = JSON.stringify(opts)
     foldersList = parseList(opts.folders)
+    hiddenList = opts.hidden || []
+    gridMode = String(opts.view || "") === "cards"
+    pendingRestore = true
     rescan()
   }
 
   function close() {
+    // Where the list was, so reopening in the F's does not put you back at the A's.
+    // Only while nothing is filtered: a filtered list's offset means nothing once
+    // the filter is gone.
+    if (filter.trim() === "") scrollMemory = listView.contentY
     opened = false
+  }
+
+  // The bar counts on its own and only rescans when its settings change: after
+  // an unpack or an install the number next to the icon would stay stale until
+  // the shell restarted, so tell every live widget to recount.
+  function recountBar() {
+    var n = 0
+    for (var i = 0; i < root.games.length; i++) {
+      if (root.games[i].dupeOf) continue      // a Recent row is the same game again
+      if (root.games[i].launch && root.games[i].launch.length > 0) n++
+    }
+    if (root.knownLaunchable >= 0 && n !== root.knownLaunchable) root.broadcastRescan()
+    root.knownLaunchable = n
+  }
+
+  function broadcastRescan() {
+    if (!root.bar || typeof root.bar.moduleWidgets !== "function") return
+    var widgets = root.bar.moduleWidgets(root.pluginId)
+    for (var i = 0; i < widgets.length; i++) {
+      if (widgets[i] && typeof widgets[i].rescan === "function") widgets[i].rescan()
+    }
   }
 
   function applyScan(text) {
@@ -136,12 +260,25 @@ Item {
       var data = JSON.parse(String(text).trim())
       root.games = data.games || []
       root.scanError = (data.errors && data.errors.length > 0) ? data.errors.join("; ") : ""
+      // A panel and a scanner from different versions misread each other's
+      // fields; saying so beats showing whatever happens to line up. An older
+      // scanner sends no schema at all, which is not a claim of a mismatch.
+      if (data.schema !== undefined && data.schema !== root.helperSchema) {
+        root.scanError = (root.scanError ? root.scanError + "; " : "")
+          + "scanner speaks " + data.schema + ", this panel speaks " + root.helperSchema
+          + " — run install.sh, then omarchy restart shell"
+      }
+      // What was actually walked, expanded: one source for the chips, so an
+      // unset setting and a set one show the same list.
+      if (data.folders) root.foldersList = data.folders
+      // Folds live in a file: a scan that was already running must not undo a
+      // toggle the user just made.
+      if (data.collapsed && !collapseProc.running) root.collapsed = data.collapsed
       root.pendingClassify = data.pendingClassification || 0
       // One pass per panel open: an archive no tool can read would otherwise
       // start the pass again on every scan, forever.
       if (root.pendingClassify > 0 && !root.classifyTried) {
         root.classifyTried = true
-        root.classifyRunning = true
         classifyProc.command = ["python3", root.helper, "--classify", root.optionsJson]
         classifyProc.running = true
       }
@@ -151,6 +288,23 @@ Item {
         coversProc.command = ["python3", root.helper, "--covers", root.optionsJson]
         coversProc.running = true
       }
+      // ProtonDB's verdicts, asked out of band and remembered for a week; the
+      // count is the cache's own staleness, not a network round trip per open.
+      root.compatStale = data.compatStale || 0
+      if (root.compatStale > 0 && !root.compatTried) {
+        root.compatTried = true
+        compatProc.command = ["python3", root.helper, "--compat", root.optionsJson]
+        compatProc.running = true
+      }
+      // What the folders take on disk, measured once in the background: a cold du
+      // over a terabyte is minutes, and no row is worth waiting for the number.
+      root.sizeStale = data.sizeStale || 0
+      if (root.sizeStale > 0 && !root.sizeTried) {
+        root.sizeTried = true
+        sizesProc.command = ["python3", root.helper, "--sizes", root.optionsJson]
+        sizesProc.running = true
+      }
+      root.recountBar()
     } catch (e) {
       root.scanError = "scan produced no JSON"
     }
@@ -165,16 +319,251 @@ Item {
 
   function launch(game) {
     if (!game || !game.launch || game.launch.length === 0) return
-    root.close()
-    // Detached: Steam/Heroic/Lutris are started through their URI handler, a
-    // folder game is its own executable. Nothing here may die with the panel.
-    Quickshell.execDetached(game.launch)
+    // Started before the game, so its own look at the window list is the "before":
+    // a game that dies on a broken prefix, a missing runtime or the wrong engine
+    // then says so, instead of leaving a panel that closed and nothing else.
+    if (root.watcher)
+      Quickshell.execDetached(["sh", root.watcher, "60", String(game.name), String(game.id || "")])
+    // Steam/Heroic/Lutris go through a URI handler: it is short-lived, and it is
+    // the path where "nothing happened" is the whole failure mode. A folder game
+    // is its own process and outlives the panel, so it is detached unwatched —
+    // collecting its output for hours would be a leak, not a feature.
+    var uri = game.launch.length >= 2
+      && (game.launch[0] === "xdg-open" || game.launch[0] === "gio")
+    if (!uri) {
+      root.close()
+      Quickshell.execDetached(game.launch)
+      return
+    }
+    root.actionError = ""
+    launchName = game.name
+    launchProc.command = game.launch
+    launchProc.running = true
+    launchSettle.restart()      // a handler that works is done in milliseconds
+  }
+
+  // The arrow keys walk the games, never the section headers, and wrap at the
+  // ends the way the rest of the shell does.
+  // The first listedGames index of each section, in the order the list shows them.
+  // Read off `rows`, so it follows a fold without a second definition of the order.
+  function sectionStarts() {
+    var out = []
+    var last = null
+    for (var r = 0; r < root.rows.length; r++) {
+      var row = root.rows[r]
+      if (row.game && row.game.source !== last) { out.push(row.pos); last = row.game.source }
+    }
+    return out
+  }
+
+  // Ctrl+Up/Down walks section by section: a hundred rows is four presses of this
+  // and one of nothing else.
+  function moveSection(delta) {
+    if (root.gridMode) return
+    var starts = root.sectionStarts()
+    if (starts.length === 0) return
+    var at = root.selectedIndex
+    var target = starts[0]
+    if (delta > 0) {
+      target = starts[starts.length - 1]
+      for (var i = 0; i < starts.length; i++) if (starts[i] > at) { target = starts[i]; break }
+    } else {
+      for (var j = 0; j < starts.length; j++) if (starts[j] < at) target = starts[j]
+    }
+    root.selectedIndex = target
+    // Put the section's own header at the top of the list: a jump should show the
+    // section's name, not a game row from inside it.
+    var game = root.listedGames[target]
+    for (var r = 0; r < root.rows.length; r++) {
+      if (root.rows[r].game === game) {
+        listView.positionViewAtIndex(Math.max(0, r - 1), ListView.Beginning)
+        break
+      }
+    }
+    root.moveSelection(0)      // clamps and keeps the row in view
+  }
+
+  // Left folds the section the cursor is in, Right opens everything folded. The
+  // sledgehammer on Right is deliberate: a fold is one click to undo anyway.
+  function foldAtCursor(open) {
+    if (root.gridMode) return
+    if (open) { root.openAllSections(); return }
+    var game = root.listedGames[root.selectedIndex]
+    if (game && root.collapsed.indexOf(game.source) < 0) root.toggleSection(game.source)
+  }
+
+  // The row whose Args dialog is up, and what its field holds: same shape as the
+  // remove dialog, one text field instead of three buttons.
+  function askArgs(game) {
+    if (!game) return
+    root.argsTarget = game
+    root.argsText = String(game.args || "")
+    argsField.text = root.argsText
+    argsDialog.visible = true
+  }
+
+  function saveArgs() {
+    var game = root.argsTarget
+    argsDialog.visible = false
+    root.argsTarget = null
+    if (!game || !game.id) return
+    argsProc.command = ["python3", root.helper, "--args",
+                        JSON.stringify({ id: game.id, args: argsField.text })]
+    argsProc.running = true
+  }
+
+  // Opening the folder a game lives in: saves, mods and logs are in there, and the
+  // row already names the path.
+  function openFolder(game) {
+    if (!game || !game.folder) return
+    Quickshell.execDetached(["xdg-open", String(game.folder)])
+  }
+
+  // A grid moves in rows: up/down is one row of cards, left/right one card.
+  function moveGrid(step) {
+    var n = root.gridGames.length
+    if (n === 0) return
+    root.selectedIndex = root.selectedIndex < 0 ? 0
+      : Math.max(0, Math.min(n - 1, root.selectedIndex + step))
+    gridView.positionViewAtIndex(root.selectedIndex, GridView.Contain)
+  }
+
+  function setView(mode) {
+    root.gridMode = mode === "cards"
+    root.selectedIndex = -1
+    setProc.command = ["omarchy", "bar", "set", root.pluginId, "view", root.gridMode ? "cards" : "list"]
+    setProc.running = true
+  }
+
+  function foldAllSections() {
+    // Everything that has rows: the point is to start at the top of the list, and a
+    // fold on a section with no rows would only be a fold waiting to surprise you.
+    var keys = []
+    for (var i = 0; i < root.sectionOrder.length; i++) {
+      var key = root.sectionOrder[i]
+      if (root.sectionCount(key) > 0) keys.push(key)
+    }
+    root.setCollapsed(keys)
+  }
+
+  function openAllSections() {
+    if (root.collapsed.length === 0) return
+    root.setCollapsed([])
+  }
+
+  // The section you are inside once its own header has scrolled out of view. Empty
+  // while a header is on screen, so nothing is said twice.
+  function hereSection() {
+    var at = listView.indexAt(0, listView.contentY + 2)
+    var row = at >= 0 ? root.rows[at] : null
+    return (row && row.game) ? row.game.source : ""
+  }
+
+  function sectionCount(key) {
+    var n = 0
+    for (var i = 0; i < root.listedGames.length; i++) if (root.listedGames[i].source === key) n++
+    return n
+  }
+
+  function moveSelection(delta) {
+    var count = root.listedGames.length
+    if (count === 0) { root.selectedIndex = -1; return }
+    if (root.selectedIndex < 0) root.selectedIndex = delta > 0 ? 0 : count - 1
+    else root.selectedIndex = Math.max(0, Math.min(count - 1, root.selectedIndex + delta))
+    var game = root.listedGames[root.selectedIndex]
+    for (var r = 0; r < root.rows.length; r++) {
+      if (root.rows[r].game === game) { listView.positionViewAtIndex(r, ListView.Contain); break }
+    }
+  }
+
+  // Enter plays the selected row; with a single match there is nothing to pick
+  // first, so it plays that one.
+  function currentGames() { return root.gridMode ? root.gridGames : root.listedGames }
+
+  function launchSelected() {
+    var game = root.currentGames()[root.selectedIndex]
+    if (!game && root.currentGames().length === 1) game = root.currentGames()[0]
+    if (!game) return
+    // Enter plays a game and presses the row's own button on everything else
+    // (Unpack, Install, Remove archive): the keys reach the whole list, not just
+    // its playable half.
+    if (game.launch && game.launch.length > 0) root.launch(game)
+    else if (game.action) root.act(game)
+  }
+
+  // Folded while nothing is being filtered: a search is a request to see the hits,
+  // so it opens every section — without forgetting the folds.
+  function folded(key) {
+    return root.filter.trim() === "" && root.collapsed.indexOf(key) >= 0
+  }
+
+  function toggleSection(key) {
+    if (!key) return
+    var next = root.collapsed.slice()
+    var at = next.indexOf(key)
+    if (at >= 0) next.splice(at, 1)
+    else next.push(key)
+    root.setCollapsed(next)
+  }
+
+  // One writer for the fold list: every direction ends in the same file, and
+  // --collapse "" is how the scanner is told that nothing is folded.
+  function setCollapsed(list) {
+    root.collapsed = list
+    collapseProc.command = ["python3", root.helper, "--collapse", list.join(",")]
+    collapseProc.running = true
+  }
+
+  // Each source's own mark. An icon theme without it draws nothing; the presence
+  // of the file is what decides, not the key.
+  function sourceIcon(key) {
+    var names = { recent: "document-open-recent", steam: "steam", shortcuts: "steam",
+                  lutris: "lutris",
+                  heroic: "heroic", desktop: "applications-games", folders: "folder" }
+    return names[key] ? Quickshell.iconPath(names[key], true) : ""
+  }
+
+  // A status light, not decoration: the theme has no green or amber, and a grey
+  // accent next to muted grey text says nothing. Three literals earnt their keep.
+  function compatColor(game) {
+    var tier = (game && game.compat) ? String(game.compat.tier || "") : ""
+    if (tier === "platinum" || tier === "gold") return root.themeAccent
+    if (tier === "silver" || tier === "bronze") return root.themeDim
+    if (tier === "borked") return Commons.Color.urgent
+    return root.themeDim
+  }
+
+  function compatWhy(game) {
+    var c = game ? game.compat : undefined
+    if (c === undefined) return ""
+    var word = c.tier || "no reports yet"
+    return "ProtonDB " + word + (c.total ? " · " + c.total + " report" + (c.total === 1 ? "" : "s") : "")
+  }
+
+  // Which engine starts this .exe, and the cycle the row's button walks. A
+  // shortcut's auto is Steam's own mapping (read from config.vdf by the scanner),
+  // so it shows as "Steam" rather than "Auto".
+  function engineLabel(game) {
+    if (!game || game.engine === undefined) return ""
+    if (game.engine === "wine") return "Wine"
+    if (game.engine === "steam") return "Steam"
+    return "Proton"
+  }
+
+  function cycleEngine(game) {
+    if (!game) return
+    var order = ["auto", "proton", "wine"]
+    var next = order[(order.indexOf(String(game.engineChoice || "auto")) + 1) % order.length]
+    root.actionError = ""
+    engineProc.command = ["python3", root.helper, "--engine", game.id, next]
+    engineProc.running = true
   }
 
   // The row's own button: Unpack, Install <game>, or Remove archive.
   function act(game) {
     if (!game) return
     if (game.remove) {
+      root.removeWhat = "archive"
       root.removeTarget = game
       removeConfirm.visible = true
       return
@@ -186,12 +575,26 @@ Item {
     settleTimer.restart()
   }
 
+  // The game folder, not the download: the dialog is the same question about a
+  // different path, and it is the only thing in this panel that can destroy a game.
+  function askRemoveGame(game) {
+    if (!game || !game.removeGame) return
+    root.removeWhat = "game"
+    root.removeTarget = game
+    removeConfirm.visible = true
+  }
+
   function confirmRemove(mode) {
     var target = root.removeTarget
     root.removeTarget = null
     removeConfirm.visible = false
-    if (mode === "cancel" || !target || !target.remove) return
-    var argv = (mode === "delete") ? target.remove.delete : target.remove.trash
+    // The dialog had the keyboard; give it back, or typing after a cancel goes
+    // nowhere.
+    Qt.callLater(function() { filterField.forceActiveFocus() })
+    if (mode === "cancel" || !target) return
+    var spec = (root.removeWhat === "game") ? target.removeGame : target.remove
+    if (!spec) return
+    var argv = (mode === "delete") ? spec.delete : spec.trash
     if (argv && argv.length > 0) Quickshell.execDetached(argv)
     settleTimer.restart()
   }
@@ -240,6 +643,29 @@ Item {
     rescan()
   }
 
+  // Hiding is the bar's setting, written the way the folder list is: the shell
+  // owns it, and the widget re-reads it from shell.json.
+  function setHidden(list) {
+    hiddenList = list
+    var value = list.join(",")
+    setProc.command = ["omarchy", "bar", "set", root.pluginId, "hiddenIds", value]
+    setProc.running = true
+    try {
+      var opts = JSON.parse(root.optionsJson)
+      opts.hidden = list
+      optionsJson = JSON.stringify(opts)
+    } catch (e) { }
+    rescan()
+  }
+
+  function hide(game) {
+    // A Recent row is the same game under another section: hiding it must hide the
+    // row it repeats, and it carries the same id.
+    if (!game || !game.id) return
+    if (hiddenList.indexOf(game.id) >= 0) return
+    setHidden(hiddenList.concat([game.id]))
+  }
+
   function addFolder(folder) {
     var path = String(folder || "")
     if (path.indexOf("file://") === 0) path = path.substring(7)
@@ -266,7 +692,7 @@ Item {
     stderr: StdioCollector { id: setErr; waitForEnd: true }
     onExited: function(exitCode) {
       if (exitCode === 0) return
-      root.scanError = "could not save the folder setting (exit " + exitCode + ")"
+      root.scanError = "could not save the setting (exit " + exitCode + ")"
         + (setErr.text ? ": " + String(setErr.text).trim() : "")
     }
   }
@@ -286,13 +712,55 @@ Item {
     }
   }
 
+  // A URI handler that refuses (no steam:// owner, a broken gio) says so on
+  // stderr; without this the panel closed and nothing at all happened.
+  Process {
+    id: launchProc
+    running: false
+    stderr: StdioCollector { id: launchErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      launchSettle.stop()
+      if (exitCode === 0) { root.close(); return }
+      root.actionError = "could not start " + root.launchName + " (exit " + exitCode + ")"
+        + (launchErr.text ? ": " + String(launchErr.text).trim() : "")
+    }
+  }
+
+  // A handler hands off and exits at once; one still running after this is the
+  // game itself (Hermic, Steam's shim), which started fine.
+  Timer {
+    id: launchSettle
+    interval: 700
+    repeat: false
+    onTriggered: root.close()
+  }
+
+  // The engine choice is one line in a file the scanner reads: write it, then
+  // rescan, so the row's argv and its label change together.
+  Process {
+    id: engineProc
+    running: false
+    stderr: StdioCollector { id: engineErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "could not save the engine choice (exit " + exitCode + ")"
+          + (engineErr.text ? ": " + String(engineErr.text).trim() : "")
+      }
+      root.rescan()
+    }
+  }
+
   // The one-off pass that lists the archives; it makes the panel rescan, so a
   // new download turns into a row without the panel ever waiting for it.
   Process {
     id: classifyProc
     running: false
+    stderr: StdioCollector { id: classifyErr; waitForEnd: true }
     onExited: function(exitCode) {
-      root.classifyRunning = false
+      if (exitCode !== 0) {
+        root.actionError = "the archive pass failed (exit " + exitCode + ")"
+          + (classifyErr.text ? ": " + String(classifyErr.text).trim() : "")
+      }
       root.rescan()
     }
   }
@@ -302,7 +770,64 @@ Item {
   Process {
     id: coversProc
     running: false
+    stderr: StdioCollector { id: coversErr; waitForEnd: true }
     onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the cover pass failed (exit " + exitCode + ")"
+          + (coversErr.text ? ": " + String(coversErr.text).trim() : "")
+      }
+      root.rescan()
+    }
+  }
+
+  // What each game folder takes on disk, filled in behind the list and remembered
+  // by folder mtime, so it is measured once and not on every open.
+  Process {
+    id: sizesProc
+    running: false
+    stderr: StdioCollector { id: sizesErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the size pass failed (exit " + exitCode + ")"
+          + (sizesErr.text ? ": " + String(sizesErr.text).trim() : "")
+      }
+      root.rescan()
+    }
+  }
+
+  // One game's launch arguments: written to args.json, and the row comes back with
+  // them on the end of its own argv.
+  Process {
+    id: argsProc
+    running: false
+    stderr: StdioCollector { id: argsErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the arguments were not saved"
+          + (argsErr.text ? ": " + String(argsErr.text).trim() : "")
+      }
+      root.rescan()
+    }
+  }
+
+  // Folding is written down as it happens and needs no rescan: the panel already
+  // shows the new shape.
+  Process {
+    id: collapseProc
+    running: false
+  }
+
+  // The pass that asks ProtonDB, one appid at a time; it exits at once when the
+  // cache is fresh, so this costs nothing on a normal open.
+  Process {
+    id: compatProc
+    running: false
+    stderr: StdioCollector { id: compatErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the ProtonDB pass failed (exit " + exitCode + ")"
+          + (compatErr.text ? ": " + String(compatErr.text).trim() : "")
+      }
       root.rescan()
     }
   }
@@ -326,7 +851,9 @@ Item {
   FloatingWindow {
     id: window
     title: "GameShelf"
-    implicitWidth: 560
+    // One width for both views: a grid has no text to measure itself against, and a
+    // grid that sizes from its own content opened the panel across the whole screen.
+    implicitWidth: 900
     implicitHeight: 620
     minimumSize: Qt.size(460, 380)
     color: root.themeBg
@@ -334,7 +861,8 @@ Item {
 
     onVisibleChanged: {
       if (visible) {
-        Qt.callLater(function() { content.forceActiveFocus() })
+        // The filter has the keyboard: the panel exists to be typed into.
+        Qt.callLater(function() { filterField.forceActiveFocus() })
         return
       }
       if (root.opened) root.close()
@@ -344,7 +872,12 @@ Item {
       id: content
       anchors.fill: parent
       focus: true
-      Keys.onEscapePressed: root.close()
+      // Escape cancels the remove dialog first; the panel stays open behind it,
+      // because a press aimed at the dialog must not close the whole panel.
+      Keys.onEscapePressed: {
+        if (removeConfirm.visible) root.confirmRemove("cancel")
+        else root.close()
+      }
 
       ColumnLayout {
         anchors.fill: parent
@@ -390,10 +923,19 @@ Item {
                 var n = root.games.length
                 return n + " game" + (n === 1 ? "" : "s") + " · grouped by launcher"
               }
-              color: root.themeMuted
+              color: root.themeDim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
             }
+          }
+
+          Button {
+            text: root.gridMode ? "List" : "Cards"
+            foreground: root.themeDim
+            tooltipText: root.gridMode
+              ? "One row per game, grouped by launcher"
+              : "Browse by picture: icons with the title under them"
+            onClicked: root.setView(root.gridMode ? "list" : "cards")
           }
 
           Button {
@@ -418,9 +960,49 @@ Item {
           id: filterField
           Layout.fillWidth: true
           placeholderText: "Type to filter " + root.games.length + " games"
-          onTextChanged: root.filter = text
-          // Escape empties the field first, and only then closes the panel.
+          onTextChanged: { root.filter = text; root.selectedIndex = -1; root.pendingRestore = false }
+          // Ctrl walks sections and folds them; a bare arrow still moves the caret
+          // and the list, which is what the field is for.
+          Keys.onUpPressed: function(event) {
+            if (event.modifiers & Qt.ControlModifier) root.moveSection(-1)
+            else if (root.gridMode) root.moveGrid(-root.gridColumns)
+            else root.moveSelection(-1)
+          }
+          Keys.onDownPressed: function(event) {
+            if (event.modifiers & Qt.ControlModifier) root.moveSection(1)
+            else if (root.gridMode) root.moveGrid(root.gridColumns)
+            else root.moveSelection(1)
+          }
+          Keys.onLeftPressed: function(event) {
+            // Shift alone selects text in this field; the two modifiers together do
+            // not mean anything to a caret, so that is where fold-all lives.
+            if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)) { root.foldAllSections(); event.accepted = true }
+            else if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(false); event.accepted = true }
+            else if (root.gridMode) { root.moveGrid(-1); event.accepted = true }
+            else event.accepted = false
+          }
+          Keys.onRightPressed: function(event) {
+            if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)) { root.openAllSections(); event.accepted = true }
+            else if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(true); event.accepted = true }
+            else if (root.gridMode) { root.moveGrid(1); event.accepted = true }
+            else event.accepted = false
+          }
+          // The row's hover buttons, on the keyboard: none of these keys mean
+          // anything to a one-line field with Ctrl held.
+          Keys.onPressed: function(event) {
+            if (!(event.modifiers & Qt.ControlModifier)) return
+            var game = root.currentGames()[root.selectedIndex]
+            if (!game) return
+            if (event.key === Qt.Key_H) { root.hide(game); event.accepted = true }
+            else if (event.key === Qt.Key_O) { root.openFolder(game); event.accepted = true }
+            else if (event.key === Qt.Key_E) { root.askArgs(game); event.accepted = true }
+          }
+          Keys.onReturnPressed: root.launchSelected()
+          Keys.onEnterPressed: root.launchSelected()
+          // Escape empties the field first, and only then closes the panel — but
+          // while the remove dialog is up the press belongs to that dialog.
           Keys.onEscapePressed: function(event) {
+            if (removeConfirm.visible) { event.accepted = false; return }
             if (text !== "") { text = ""; event.accepted = true }
             else event.accepted = false
           }
@@ -428,8 +1010,8 @@ Item {
 
         Text {
           Layout.fillWidth: true
-          visible: root.scanError !== ""
-          text: root.scanError
+          visible: root.shownError !== ""
+          text: root.shownError
           color: root.themeUrgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -437,8 +1019,147 @@ Item {
         }
 
         // ── Game list, grouped by source ────────────────────────────
+        // Where you are in the list. A section's header scrolls away with its rows,
+        // and on a hundred-row section the name is what you lose track of; the
+        // strip only appears while that is true. Clicking it folds the section.
+        RowLayout {
+          id: hereBar
+          Layout.fillWidth: true
+          spacing: Style.space(6)
+          readonly property string key: root.hereSection()
+          visible: !root.gridMode && key !== ""
+
+          Image {
+            readonly property string mark: root.sourceIcon(hereBar.key)
+            visible: mark !== ""
+            source: mark
+            sourceSize.width: Style.space(13)
+            sourceSize.height: Style.space(13)
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
+          }
+
+          Text {
+            text: hereBar.key === "" ? ""
+              : "\u25b4  " + (root.sectionLabels[hereBar.key] || hereBar.key)
+                + "  \u00b7  " + root.sectionCount(hereBar.key)
+            color: root.themeDim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+
+          TapHandler {
+            cursorShape: Qt.PointingHandCursor
+            enabled: hereBar.visible
+            onTapped: root.toggleSection(hereBar.key)
+          }
+        }
+
+        // The same games as cards: a bigger picture, the title under it, for
+        // browsing rather than reading. Sections and folds are list ideas, so the
+        // grid is one flat run in section order.
+        GridView {
+          id: gridView
+          visible: root.gridMode
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          clip: true
+          cellWidth: Style.space(118)
+          cellHeight: Style.space(150)
+          model: root.gridGames
+          cacheBuffer: Style.space(300)
+          ScrollBar.vertical: ScrollBar {}
+          onWidthChanged: root.gridColumns = Math.max(1, Math.floor(width / cellWidth))
+          Component.onCompleted: root.gridColumns = Math.max(1, Math.floor(width / cellWidth))
+
+          delegate: Item {
+            id: card
+            width: gridView.cellWidth
+            height: gridView.cellHeight
+            readonly property var game: modelData
+
+            Rectangle {
+              anchors.fill: parent
+              anchors.margins: Style.space(4)
+              radius: Style.cornerRadius
+              color: (cardHover.hovered || root.selectedIndex === index)
+                ? Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.07)
+                : root.surfaceBg
+              border.color: root.selectedIndex === index ? root.themeAccent : root.lineColor
+              border.width: 1
+
+              HoverHandler { id: cardHover }
+              TapHandler { onTapped: root.launch(card.game) }
+
+              ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                spacing: Style.space(5)
+
+                Item {
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: Style.space(92)
+                  Image {
+                    anchors.centerIn: parent
+                    width: Style.space(88)
+                    height: Style.space(88)
+                    visible: !!card.game && !!(card.game.iconFile || card.game.iconName)
+                    source: {
+                      if (!card.game) return ""
+                      if (card.game.iconFile) return "file://" + card.game.iconFile
+                      if (card.game.iconName) return Quickshell.iconPath(card.game.iconName, true)
+                      return ""
+                    }
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    cache: true
+                  }
+                  // No picture: the same quiet tile the row uses, at card size.
+                  Rectangle {
+                    anchors.centerIn: parent
+                    width: Style.space(88)
+                    height: Style.space(88)
+                    visible: !(card.game && (card.game.iconFile || card.game.iconName))
+                    radius: Style.cornerRadius
+                    color: Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.06)
+                    Text {
+                      anchors.centerIn: parent
+                      text: card.game ? String(card.game.name || "?").trim().charAt(0).toUpperCase() : ""
+                      color: root.themeDim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.heading
+                    }
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: card.game ? String(card.game.name || card.game.id) : ""
+                  color: root.themeFg
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  horizontalAlignment: Text.AlignHCenter
+                  wrapMode: Text.Wrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                }
+              }
+            }
+          }
+        }
+
         ListView {
           id: listView
+          // The list comes back where it was: Recent put ten rows on top, and a
+          // reopen at the top of 107 rows is a scroll you already did.
+          onCountChanged: {
+            if (root.pendingRestore && count > 0) {
+              root.pendingRestore = false
+              contentY = Math.min(root.scrollMemory, Math.max(0, contentHeight - height))
+            }
+          }
+          visible: !root.gridMode
           Layout.fillWidth: true
           Layout.fillHeight: true
           clip: true
@@ -454,18 +1175,43 @@ Item {
             width: listView.width
             readonly property bool isHeader: modelData !== undefined && modelData.header !== undefined
             readonly property var game: (modelData && modelData.game) ? modelData.game : null
+            readonly property bool selected: delegateRoot.game !== null && modelData.pos === root.selectedIndex
             implicitHeight: isHeader ? headerLabel.implicitHeight + Style.space(6) : rowCard.height
 
-            Text {
+            // The header is the fold control: icon, name, count, and a caret that
+            // says which way the section goes.
+            RowLayout {
               id: headerLabel
               visible: delegateRoot.isHeader
               anchors.left: parent.left
               anchors.bottom: parent.bottom
-              text: delegateRoot.isHeader ? (modelData.header + "  ·  " + modelData.count) : ""
-              color: root.themeAccent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              font.bold: true
+              spacing: Style.space(6)
+
+              Image {
+                readonly property string mark: delegateRoot.isHeader ? root.sourceIcon(modelData.key) : ""
+                visible: mark !== ""
+                source: mark
+                sourceSize.width: Style.space(14)
+                sourceSize.height: Style.space(14)
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+              }
+
+              Text {
+                text: delegateRoot.isHeader
+                  ? (root.folded(modelData.key) ? "\u25b8  " : "\u25be  ") + modelData.header + "  \u00b7  " + modelData.count
+                  : ""
+                color: root.folded(modelData.key) ? root.themeDim : root.themeAccent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              TapHandler {
+                cursorShape: Qt.PointingHandCursor
+                enabled: delegateRoot.isHeader
+                onTapped: root.toggleSection(modelData.key)
+              }
             }
 
             Rectangle {
@@ -474,13 +1220,26 @@ Item {
               width: parent.width
               height: Math.max(56, rowLayout.implicitHeight + Style.space(12))
               radius: Style.cornerRadius
-              color: rowHover.hovered
+              color: (rowHover.hovered || delegateRoot.selected)
                 ? Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.07)
                 : root.surfaceBg
-              border.color: root.lineColor
+              border.color: delegateRoot.selected ? root.themeAccent : root.lineColor
               border.width: 1
 
               HoverHandler { id: rowHover }
+
+              // The id is what hiddenIds takes, and nothing else in the panel
+              // shows it; the hover is where it costs no layout.
+              PanelToolTip {
+                visible: rowHover.hovered && delegateRoot.game !== null
+                text: {
+                  if (!delegateRoot.game) return ""
+                  var why = root.compatWhy(delegateRoot.game)
+                  // The id is what hiddenIds takes, and nothing else shows it; the
+                  // hover is where both facts cost no layout.
+                  return (why ? why + " · " : "") + String(delegateRoot.game.id)
+                }
+              }
 
               RowLayout {
                 id: rowLayout
@@ -493,12 +1252,29 @@ Item {
 
                 Item {
                   id: iconSlot
-                  // A game that knows its own picture shows it; a row that does
-                  // not is unchanged, so nothing shifts for downloads.
+                  // A game that knows its own picture shows it; one that does not gets
+                  // its initial on a quiet square, so every row starts on the same
+                  // edge and 23 blank rows stop looking like missing pieces.
                   readonly property var g: delegateRoot.game
-                  visible: !!g && !!(g.iconFile || g.iconName)
+                  readonly property bool hasArt: !!g && !!(g.iconFile || g.iconName)
+                  visible: !!g
                   Layout.preferredWidth: Style.space(22)
                   Layout.preferredHeight: Style.space(22)
+                  Rectangle {
+                    anchors.fill: parent
+                    visible: !iconSlot.hasArt
+                    radius: Style.space(4)
+                    // 16 % of the muted token was 1.09:1 — a tile you could not see.
+                    color: Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.06)
+                  }
+                  Text {
+                    anchors.centerIn: parent
+                    visible: !iconSlot.hasArt
+                    text: iconSlot.g ? String(iconSlot.g.name || "?").trim().charAt(0).toUpperCase() : ""
+                    color: root.themeDim
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
                   Image {
                     anchors.fill: parent
                     source: {
@@ -513,6 +1289,18 @@ Item {
                     asynchronous: true
                     cache: true
                   }
+                }
+
+                // ProtonDB's verdict where the row has one: the theme's accent
+                // for "it works", muted for caveats, red for borked. No verdict,
+                // no dot — a wrong colour is worse than none.
+                Rectangle {
+                  visible: delegateRoot.game !== null && delegateRoot.game.compat !== undefined
+                  implicitWidth: Style.space(7)
+                  implicitHeight: Style.space(7)
+                  radius: width / 2
+                  color: root.compatColor(delegateRoot.game)
+                  Layout.alignment: Qt.AlignVCenter
                 }
 
                 ColumnLayout {
@@ -530,18 +1318,31 @@ Item {
                   Text {
                     Layout.fillWidth: true
                     text: delegateRoot.game ? String(delegateRoot.game.detail || "") : ""
-                    color: root.themeMuted
+                    color: root.themeDim
                     font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
+                    font.pixelSize: Style.font.body
                     elide: Text.ElideRight
                   }
+                }
+
+                // What it takes on disk, right-aligned: a number to scan down a
+                // column, not the tail of an elided path. The theme font is
+                // monospace, so the digits already line up.
+                Text {
+                  visible: delegateRoot.game && !!delegateRoot.game.size
+                  Layout.preferredWidth: Style.space(62)
+                  horizontalAlignment: Text.AlignRight
+                  text: delegateRoot.game ? String(delegateRoot.game.size || "") : ""
+                  color: root.themeDim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
                 }
 
                 Text {
                   visible: delegateRoot.game && !!delegateRoot.game.status
                   text: delegateRoot.game ? String(delegateRoot.game.status || "") : ""
                   color: delegateRoot.game && delegateRoot.game.state === "failed"
-                    ? root.themeUrgent : root.themeMuted
+                    ? root.themeUrgent : root.themeDim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   elide: Text.ElideRight
@@ -555,6 +1356,93 @@ Item {
                   bordered: true
                   tooltipText: delegateRoot.game ? String(delegateRoot.game.action || "") : ""
                   onClicked: root.act(delegateRoot.game)
+                }
+
+                // A duplicate title's loser hands over its button here, so one row
+                // can still offer both Unpack and Install.
+                Repeater {
+                  model: delegateRoot.game && delegateRoot.game.extraActions
+                    ? delegateRoot.game.extraActions : []
+                  Button {
+                    text: String(modelData.label || "")
+                    foreground: root.themeDim
+                    bordered: true
+                    tooltipText: String(modelData.label || "")
+                    onClicked: {
+                      root.actionError = ""
+                      Quickshell.execDetached(modelData.run)
+                      settleTimer.restart()
+                    }
+                  }
+                }
+
+                // Deleting the game itself, not the download: it exists because we
+                // unpacked it, so it is ours to remove — behind the same dialog.
+                Button {
+                  visible: delegateRoot.game && !!delegateRoot.game.removeGame
+                  text: "Remove game"
+                  foreground: Commons.Color.urgent
+                  bordered: true
+                  tooltipText: "Delete the unpacked folder in the games dir"
+                  onClicked: root.askRemoveGame(delegateRoot.game)
+                }
+
+                // Hiding is the one setting the panel could not reach before: it is
+                // reversible in the same place, and only shown while you can see
+                // which row you are hiding.
+                Button {
+                  // Always in the layout: visible:false made RowLayout re-elide the
+                  // name on hover, so the text moved under the cursor.
+                  visible: delegateRoot.game !== null
+                  enabled: rowHover.hovered
+                  opacity: rowHover.hovered ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: 120 } }
+                  text: "Hide"
+                  foreground: root.themeDim
+                  tooltipText: "Hide this row from the list"
+                  onClicked: root.hide(delegateRoot.game)
+                }
+
+                // Saves, mods, logs: the folder the game lives in, opened where you
+                // can see the row that names it.
+                Button {
+                  visible: !!delegateRoot.game && !!delegateRoot.game.folder
+                  enabled: rowHover.hovered
+                  opacity: rowHover.hovered ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: 120 } }
+                  text: "Folder"
+                  foreground: root.themeDim
+                  tooltipText: "Open " + (delegateRoot.game ? delegateRoot.game.folder : "")
+                  onClicked: root.openFolder(delegateRoot.game)
+                }
+
+                // Steam keeps launch options per game; a row that starts a real argv
+                // gets the same, on the end of that argv.
+                Button {
+                  visible: !!delegateRoot.game && !!delegateRoot.game.launch
+                           && String(delegateRoot.game.launch[0] || "").charAt(0) === "/"
+                  enabled: rowHover.hovered
+                  opacity: rowHover.hovered ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: 120 } }
+                  text: "Args"
+                  foreground: root.themeDim
+                  tooltipText: delegateRoot.game && delegateRoot.game.args
+                    ? "Arguments: " + delegateRoot.game.args : "Add launch arguments"
+                  onClicked: root.askArgs(delegateRoot.game)
+                }
+
+                // Which engine starts this .exe: Wine, Proton, or Steam's own
+                // choice for a shortcut. One per game — a title that only works
+                // one way is a per-game thing.
+                Button {
+                  visible: delegateRoot.game !== null && delegateRoot.game.engine !== undefined
+                  text: root.engineLabel(delegateRoot.game)
+                  foreground: root.themeDim
+                  bordered: true
+                  tooltipText: delegateRoot.game && delegateRoot.game.engineChoice === "auto"
+                    ? "Auto — currently " + root.engineLabel(delegateRoot.game) + ", click to change"
+                    : "Chosen for this game: " + root.engineLabel(delegateRoot.game) + ", click to change"
+                  onClicked: root.cycleEngine(delegateRoot.game)
                 }
 
                 Button {
@@ -582,7 +1470,7 @@ Item {
           horizontalAlignment: Text.AlignHCenter
           topPadding: Style.space(20)
           text: "Nothing found in the sources you selected."
-          color: root.themeMuted
+          color: root.themeDim
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
         }
@@ -596,7 +1484,7 @@ Item {
 
           Text {
             text: "Folders"
-            color: root.themeMuted
+            color: root.themeDim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
           }
@@ -636,7 +1524,7 @@ Item {
                   Text {
                     Layout.preferredWidth: Style.space(16)
                     text: String.fromCodePoint(0x00D7)
-                    color: removeHover.hovered ? root.themeUrgent : root.themeMuted
+                    color: removeHover.hovered ? root.themeUrgent : root.themeDim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
                     horizontalAlignment: Text.AlignHCenter
@@ -678,6 +1566,14 @@ Item {
         visible: false
         anchors.fill: parent
         color: Qt.rgba(0, 0, 0, 0.45)
+        // The dialog owns the keyboard while it is up: Enter takes the
+        // recoverable path, Delete the permanent one, Escape nothing.
+        focus: visible
+        onVisibleChanged: if (visible) forceActiveFocus()
+        Keys.onEscapePressed: root.confirmRemove("cancel")
+        Keys.onReturnPressed: root.confirmRemove("trash")
+        Keys.onEnterPressed: root.confirmRemove("trash")
+        Keys.onDeletePressed: root.confirmRemove("delete")
 
         Rectangle {
           anchors.centerIn: parent
@@ -705,8 +1601,10 @@ Item {
             }
             Text {
               Layout.fillWidth: true
-              text: "The unpacked game stays; only the download is removed."
-              color: root.themeMuted
+              text: root.removeWhat === "game"
+                ? "This deletes the unpacked game folder, not the download. Enter takes the trash, Del deletes."
+                : "The unpacked game stays; only the download is removed. Enter takes the trash, Del deletes."
+              color: root.themeDim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
@@ -735,6 +1633,80 @@ Item {
                 text: "Cancel"
                 foreground: root.themeFg
                 onClicked: root.confirmRemove("cancel")
+              }
+            }
+          }
+        }
+      }
+
+      // Launch arguments: one field, Enter saves, Escape leaves it as it was. The
+      // same overlay as the remove dialog, because the panel has one of those.
+      Rectangle {
+        id: argsDialog
+        visible: false
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.45)
+        focus: visible
+        onVisibleChanged: if (visible) argsField.forceActiveFocus()
+
+        Rectangle {
+          anchors.centerIn: parent
+          width: Math.min(parent.width - Style.space(40), 440)
+          height: argsColumn.implicitHeight + Style.space(28)
+          radius: Style.cornerRadius
+          color: root.themeBg
+          border.color: root.lineColor
+          border.width: 1
+
+          ColumnLayout {
+            id: argsColumn
+            anchors.fill: parent
+            anchors.margins: Style.space(16)
+            spacing: Style.space(10)
+
+            Text {
+              Layout.fillWidth: true
+              text: (root.argsTarget ? root.argsTarget.name : "") + " — launch arguments"
+              color: root.themeFg
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              font.bold: true
+              elide: Text.ElideRight
+            }
+            TextField {
+              id: argsField
+              Layout.fillWidth: true
+              placeholderText: "-windowed -dx11"
+              color: root.themeFg
+              Keys.onReturnPressed: root.saveArgs()
+              Keys.onEnterPressed: root.saveArgs()
+              Keys.onEscapePressed: function(event) {
+                argsDialog.visible = false
+                root.argsTarget = null
+                event.accepted = true
+              }
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "Added to the end of this game's own command line; empty removes them."
+              color: root.themeDim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+              Item { Layout.fillWidth: true }
+              Button {
+                text: "Cancel"
+                foreground: root.themeFg
+                onClicked: { argsDialog.visible = false; root.argsTarget = null }
+              }
+              Button {
+                text: "Save"
+                foreground: Commons.Color.accent
+                onClicked: root.saveArgs()
               }
             }
           }

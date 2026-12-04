@@ -7,7 +7,8 @@ Sources, each switchable in the plugin settings:
            them, so games on other drives are found too), minus Proton and
            the Steam Linux Runtimes, which are not games
   shortcuts  non-Steam games added to Steam (userdata/<id>/config/shortcuts.vdf),
-           started through Steam so its Proton setup is the one that runs
+           started through their own executable — Steam's rungameid refuses these
+           ids (measured) — and skipped when the file they point at is gone
   lutris   ~/.config/lutris/games/*.yml
   heroic   ~/.config/heroic/ side-loaded apps, Epic (legendary) and GOG
   desktop  .desktop entries with Categories=Game (native, /usr/share and
@@ -40,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,15 @@ import time
 import zipfile
 
 DEPTH = 3  # how deep below a configured folder we look for a game launcher
+
+# What the folders source walks when the setting does not name any folder.
+# Kept equal to manifest.json's `folders` default: that one seeds shell.json, this
+# one answers a scan whose options carry no key at all.
+DEFAULT_FOLDERS = ["~/Downloads", "~/Games"]
+
+# Bumped when the JSON shape changes in a way a panel built for the old one
+# would misread. The panel compares it and says so instead of showing nonsense.
+SCHEMA = 2
 
 SOURCE_LABELS = {
     "steam": "Steam",
@@ -65,7 +76,7 @@ NOT_A_GAME = re.compile(r"steam linux runtime|proton|^steamworks", re.I)
 # patch.sh) that would each become a "game".
 LAUNCHER = re.compile(r"^(start|run|launch|play|game)|\.(AppImage|run)$", re.I)
 SKIP_FILE = re.compile(
-    r"\.(so|dll|py|desktop|txt|md|json|log|bat|zip|7z|tar|gz)$"
+    r"\.(so|dll|py|desktop|txt|md|json|log|bat|zip|7z|tar|gz|md5|sha1|sha256|sfv)$"
     r"|install|setup|uninstall|patch|update|config|fix|readme|actions|library",
     re.I,
 )
@@ -73,7 +84,8 @@ SKIP_FILE = re.compile(
 NOT_THE_GAME = re.compile(
     r"unitycrashhandler|crashhandler|crashreport|errorreport|blizzarderror|unins"
     r"|vcredist|vc_redist|dxsetup|dxwebsetup|oalinst|dotnetfx|prereq|redist"
-    r"|setup|install|updater|notification_helper|steamclient_loader",
+    r"|setup|install|updater|notification_helper|steamclient_loader"
+    r"|quicksfv|quicksfw|md5sum|hashcheck",   # the repack's own checksum tools
     re.I,
 )
 # Folders a repack drops the game into; the title comes from further up.
@@ -202,10 +214,18 @@ def read_vdf(data, pos=0):
     return out, pos
 
 
-def scan_shortcuts(home, hidden):
-    """Games added to Steam by hand. Steam keeps the launchable appid in the
-    entry, so no appid has to be recomputed from the exe path."""
-    games, seen = [], set()
+def scan_shortcuts(opts, home, hidden):
+    """Games added to Steam by hand, started through their own executable.
+
+    Steam keeps the launchable appid in the entry, so nothing has to be recomputed
+    from the exe path. The URI is not used: `steam://rungameid/<shortcut appid>`
+    answers "Unknown GameID type" on the current build for these ids — measured
+    with the unsigned id, the signed one, `steam://run/` and `steam -applaunch`,
+    the last two resolving to an unrelated store app. A row whose button does
+    nothing is worse than one that starts the game itself.
+    """
+    games, gone, seen = [], [], set()
+    engines, compat = engine_overrides(opts), steam_compat(opts)
     for root in (f"{home}/.steam/steam", f"{home}/.local/share/Steam"):
         for path in sorted(glob.glob(f"{root}/userdata/*/config/shortcuts.vdf")):
             real = os.path.realpath(path)
@@ -225,15 +245,29 @@ def scan_shortcuts(home, hidden):
                 gid = f"shortcut:{appid}"
                 if gid in hidden:
                     continue
-                exe = os.path.basename(str(entry.get("Exe") or "").strip('"'))
-                games.append({
+                exe = str(entry.get("Exe") or "").strip().strip('"')
+                title = re.sub(r"\.exe$", "", name, flags=re.I)
+                if not os.path.exists(exe):
+                    # A shortcut outlives the file it points at: the drive is
+                    # unmounted, or the download was unpacked somewhere else.
+                    # Listing it would be a row that cannot start.
+                    gone.append(title)
+                    continue
+                row = {
                     "id": gid,
-                    "name": re.sub(r"\.exe$", "", name, flags=re.I),
+                    "name": title,
                     "source": "shortcuts",
-                    "detail": f"Steam shortcut · {exe}" if exe else "Steam shortcut",
-                    "launch": ["xdg-open", f"steam://rungameid/{appid}"],
-                })
-    return games
+                    "detail": "Steam shortcut · " + (os.path.basename(exe) or name),
+                    "launch": [exe],        # a native shortcut runs as it is
+                }
+                if exe.lower().endswith(".exe"):
+                    # A shortcut's default engine is Steam's own pick, read from
+                    # config.vdf; Steam cannot launch the id itself (measured:
+                    # Unknown GameID type), so the build runs the game.
+                    row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                        engines, compat, gid, exe, default="steam")
+                games.append(row)
+    return games, gone
 
 
 # ── Desktop entries that are games ───────────────────────────────────────────
@@ -421,6 +455,231 @@ def launcher_rank(entry):
            2 if re.match(r"(?i)start", name) else 3
 
 
+def norm_title(name):
+    """A title reduced to what makes two rows the same game."""
+    return re.sub(r"[^a-z0-9]", "", str(name or "").lower())
+
+
+def games_dir(opts):
+    """Where Unpack puts a game, the one folder whose contents are ours to delete."""
+    return os.path.realpath(os.environ.get("GAMESHELF_GAMES_DIR")
+                            or os.path.join(home_of(opts), "Games"))
+
+
+def unpacked_titles(opts):
+    """The titles already sitting in the games dir, as norm_title strings."""
+    try:
+        return {norm_title(_f) for _f in os.listdir(games_dir(opts))}
+    except OSError:
+        return set()
+
+
+def walk_cache_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "walk.json")
+
+
+def walk_cache(opts):
+    try:
+        with open(walk_cache_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def dir_stamp(path):
+    """A folder's own mtime plus its children's.
+
+    A game's files changing moves at least one of them, and the top level is the
+    only level we can afford to stat when the answer must arrive in milliseconds.
+    """
+    try:
+        stamp = os.stat(path).st_mtime_ns
+        with os.scandir(path) as it:
+            for entry in it:
+                try:
+                    stamp = max(stamp, entry.stat().st_mtime_ns)
+                except OSError:
+                    pass
+        return stamp
+    except OSError:
+        return None
+
+
+def cached_walk(root, build, cache):
+    """A folder walk, keyed by the root's own mtime.
+
+    Cold, the 772 directories this walks cost 7 s; nothing in them changes between
+    two panel opens, and any write to a directory changes its mtime, so a cached
+    answer cannot outlive the folder it describes.
+    shortcut: a starter added inside an existing game folder is not seen until that
+    root changes; per-directory caching if that ever bites.
+    """
+    path = os.path.realpath(os.path.expanduser(root))
+    key = path + "|" + build.__name__
+    stamp = dir_stamp(path)
+    if stamp is None:
+        return []
+    hit = cache.get(key) or {}
+    if hit.get("m") == stamp and "w" in hit:
+        return hit["w"]
+    got = [list(item) if isinstance(item, tuple) else item for item in build(path)]
+    cache[key] = {"m": stamp, "w": got}
+    return got
+
+
+def game_removal(opts, dest):
+    """Trash-or-delete argv for a game folder, or None when the folder is not ours.
+
+    Only a folder inside the games dir can be named: it is there because we unpacked
+    it, and Remove game must not be able to point anywhere else.
+    """
+    real = os.path.realpath(str(dest or ""))
+    if not real or not os.path.isdir(real):
+        return None
+    home_dir = games_dir(opts)
+    if real == home_dir or not (real + "/").startswith(home_dir + "/"):
+        return None
+    return {"trash": [GAME_SETUP, "remove", real, "--trash"],
+            "delete": [GAME_SETUP, "remove", real, "--delete"]}
+
+
+def launched_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "launched.json")
+
+
+def launched_log(opts):
+    """When each game last ran and how long its window was up, as game-watch.sh
+    writes it. Read-only here: the panel never invents a number."""
+    try:
+        with open(launched_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def sizes_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "sizes.json")
+
+
+def sizes_cache(opts):
+    try:
+        with open(sizes_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def human_bytes(n):
+    """'42 GB', '1.5 GB', '850 MB' — a disk size read at a glance, not a byte count."""
+    n = max(0, int(n))
+    for unit, size in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if n >= size:
+            return ("%.1f" % (n / float(size))).rstrip("0").rstrip(".") + " " + unit
+    return "%d B" % n
+
+
+def row_game_dir(game, opts):
+    """The game's own folder: the first level under the games dir that holds its
+    program. One level is a container (an archive, a shared folder), not a game."""
+    root = games_dir(opts) + "/"
+    for argv in (game.get("launch"), game.get("run")):
+        last = (argv or [""])[-1]
+        if isinstance(last, str) and last.startswith(root):
+            parts = last[len(root):].split("/")
+            if len(parts) >= 2:
+                return root + parts[0]
+    return ""
+
+
+def game_dirs(games, opts):
+    """The folders worth measuring: one row's own folder, never a container that
+    several games share — one number for many games is not a size."""
+    by_dir = {}
+    for g in games:
+        folder = row_game_dir(g, opts)
+        if folder:
+            by_dir.setdefault(folder, set()).add(str(g.get("name")))
+    return {d for d, names in by_dir.items() if len(names) == 1 and os.path.isdir(d)}
+
+
+def sizes_pass(opts):
+    """Measure what each game folder takes. Out of band: a cold du over a terabyte is
+    minutes of disk, and no row is worth waiting that long for."""
+    path = sizes_path(opts)
+    cache = sizes_cache(opts)
+    for folder in sorted(game_dirs(scan(opts)["games"], opts)):
+        stamp = dir_stamp(folder)
+        entry = cache.get(folder) or {}
+        if stamp is not None and entry.get("m") == stamp and entry.get("b") is not None:
+            continue
+        out = subprocess.run(["du", "-sb", "--", folder], capture_output=True, text=True)
+        if out.returncode != 0:
+            continue
+        cache[folder] = {"b": int(out.stdout.split("\t")[0]), "m": stamp, "at": time.time()}
+        # Written as it goes: a pass over a hundred folders must survive an interrupt.
+        _write_json(path, cache)
+    return len(cache)
+
+
+def _write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f, sort_keys=True)
+    os.replace(path + ".tmp", path)
+
+
+def rank_row(game):
+    """Which of two rows for one title is worth keeping: playable, installer, archive."""
+    if game.get("launch"):
+        return 0
+    return 1 if str(game.get("action") or "").startswith("Install") else 2
+
+
+def merge_titles(games):
+    """One row per title: a second copy of a download is not a second game.
+
+    The better row takes the slot — a playable one over an installer over an archive
+    — and the row it replaced hands over its button, so nothing is lost but the
+    repetition. Two buttons with the same label are the same offer twice: the
+    second is dropped (measured: one archive copied into two folders).
+    """
+    best, order = {}, []
+    for game in games:
+        key = (game.get("source"), norm_title(game.get("name")))
+        if not key[1]:
+            order.append(game)
+            continue
+        first = best.get(key)
+        if first is None:
+            best[key] = game
+            order.append(game)
+            continue
+        win, lose = ((game, first) if (rank_row(game), len(str(game.get("detail", ""))))
+                     < (rank_row(first), len(str(first.get("detail", "")))) else (first, game))
+        label = lose.get("action")
+        if label and lose.get("run"):
+            used = [win.get("action")] + [a.get("label") for a in win.get("extraActions") or []]
+            shown = label
+            if shown in used:
+                # Two installers for one game are two offers, not two games: the
+                # second keeps its button and is named by the folder it came from,
+                # because two identical "Install X" buttons is what we just removed.
+                path = str(lose["run"][-1])
+                shown = label + " · " + os.path.basename(os.path.dirname(path))
+                if shown in used:
+                    shown += " · " + os.path.basename(path)
+            win.setdefault("extraActions", []).append({"label": shown, "run": lose["run"]})
+        if lose.get("remove") and not win.get("remove"):
+            win["remove"] = lose["remove"]
+        if lose is first:               # the newcomer won the slot
+            order[order.index(first)] = game
+            best[key] = game
+    return order
+
+
 def walk_launchers(root, depth=DEPTH):
     """Yield (rank, path) for the best starter in each folder below root.
 
@@ -563,10 +822,25 @@ def classify_archive(path, cache, timeout=ARCHIVE_TIMEOUT):
 
 
 def folder_list(opts):
-    folders = opts.get("folders") or []
+    folders = opts.get("folders")
+    if folders is None:
+        # Only a missing key falls back: an empty list is a choice, and filling it
+        # with the defaults would resurrect the folders the panel just removed.
+        folders = DEFAULT_FOLDERS
     if isinstance(folders, str):
         folders = folders.split(",")
-    return [os.path.expanduser(str(f).strip()) for f in folders if str(f).strip()]
+    home = home_of(opts)   # `home` is the test hook: ~ must not mean the real one
+    out = []
+    for f in folders:
+        f = str(f).strip()
+        if not f:
+            continue
+        if f == "~":
+            f = home
+        elif f.startswith("~/"):
+            f = os.path.join(home, f[2:])
+        out.append(os.path.expanduser(f))
+    return out
 
 
 def classify_archives(opts):
@@ -623,17 +897,247 @@ STALE_AFTER = 2 * 3600  # a helper killed mid-run leaves state=running behind;
                         # past this the row offers a retry instead of "Installing…"
 
 
+def state_int(state, key):
+    try:
+        return int(state.get(key) or 0)
+    except ValueError:
+        return 0
+
+
+def elapsed_text(seconds):
+    """'45s', '4m 12s', '1h 02m' — how long a row has been working."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "%ds" % seconds
+    if seconds < 3600:
+        return "%dm %ds" % (seconds // 60, seconds % 60)
+    return "%dh %02dm" % (seconds // 3600, (seconds % 3600) // 60)
+
+
+def helper_alive(pid):
+    """Does this pid still belong to the helper that wrote the state?
+
+    The cmdline check is what makes a reused pid harmless.
+    """
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            return b"game-setup.sh" in f.read()
+    except OSError:
+        return False
+
+
 def is_stale(state):
-    """Only a running task can go stale: a finished one carries no timer."""
+    """Only a running task can go stale: a finished one carries no timer.
+
+    A task whose helper is still alive is not stale, however long it takes: a
+    16 GB unpack on a slow disk outlives any fixed timeout, and offering a retry
+    then starts a second extraction into the same folder.
+    """
     if state.get("state") != "running":
         return False
-    try:
-        since = int(state.get("since") or 0)
-    except ValueError:
+    pid = state_int(state, "pid")
+    if pid and helper_alive(pid):
         return False
+    since = state_int(state, "since")
     # A file from before `since` existed is not evidence of a kill: only a
     # timestamped run that is old is.
     return since > 0 and time.time() - since > STALE_AFTER
+
+
+def running_status(verb, state):
+    """'Unpacking… 4m 12s': a big archive says nothing at all for ten minutes."""
+    since = state_int(state, "since")
+    return verb + "…" + (" " + elapsed_text(time.time() - since) if since else "")
+
+
+# ── Which engine starts a Windows game ──────────────────────────────────────
+# One override per game id, in a file beside the task states. A launcher-wide
+# switch cannot fix the one game that only works the other way round, and a
+# per-game list of exceptions is the same data with more UI on top.
+
+def engines_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "engines.json")
+
+
+def collapsed_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "collapsed.json")
+
+
+def collapsed_sources(opts):
+    """The sections the panel folded away: a list of source keys."""
+    try:
+        with open(collapsed_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [str(s) for s in data] if isinstance(data, list) else []
+
+
+def set_collapsed(opts, sources):
+    path = collapsed_path(opts)
+    keep = [s for s in sources if s]
+    if not keep:                    # nothing folded is the absence of a file
+        if os.path.exists(path):
+            os.remove(path)
+        return keep
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(keep, f)
+    os.replace(path + ".tmp", path)
+    return keep
+
+
+def engine_overrides(opts):
+    try:
+        with open(engines_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def args_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "args.json")
+
+
+def args_overrides(opts):
+    """Per-game launch arguments, the ones Steam would keep in its own properties."""
+    try:
+        with open(args_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if str(v or "").strip()}
+
+
+def set_args(opts, gid, text):
+    path = args_path(opts)
+    args = args_overrides(opts)
+    words = str(text or "").strip()
+    try:
+        shlex.split(words)
+    except ValueError:
+        return None     # unbalanced quotes: refuse the write instead of a broken launch
+    if words:
+        args[gid] = words
+    else:
+        args.pop(gid, None)     # absent is "no arguments": no file of empties
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(args, f, indent=0, sort_keys=True)
+    os.replace(path + ".tmp", path)
+    return args
+
+
+def set_engine(opts, gid, engine):
+    path = engines_path(opts)
+    engines = engine_overrides(opts)
+    if not engine or engine == "auto":
+        engines.pop(gid, None)      # absent is the default: no file of leftovers
+    else:
+        engines[gid] = engine
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(engines, f, indent=0, sort_keys=True)
+    os.replace(path + ".tmp", path)
+    return engines
+
+
+def vdf_block(text, key):
+    """The inside of `"key" { ... }` in a text VDF file, braces balanced."""
+    m = re.search(r'"%s"\s*\{' % re.escape(key), text)
+    if not m:
+        return ""
+    depth, start = 1, m.end()
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i]
+    return ""
+
+
+def version_key(path):
+    return [int(n) for n in re.findall(r"\d+", os.path.basename(path))] or [0]
+
+
+def proton_dir_for(home, tool):
+    """Steam's compat-tool name ("proton_9", "proton_experimental") -> build dir."""
+    if not tool:
+        return ""
+    builds = []
+    for root in (f"{home}/.local/share/Steam/steamapps/common",
+                 f"{home}/.steam/steam/steamapps/common"):
+        builds += [p for p in glob.glob(f"{root}/Proton*") if os.path.isdir(p)]
+    if not builds:
+        return ""
+    stem = re.sub(r"^proton_?", "", tool.lower())
+    if stem in ("experimental", "hotfix"):
+        want = ("Proton - " + stem.capitalize()).lower()
+        for build in builds:
+            if os.path.basename(build).lower() == want:
+                return build
+        return ""
+    major = re.match(r"(\d+)", stem)
+    if major:
+        cands = [b for b in builds
+                 if os.path.basename(b).startswith("Proton " + major.group(1))]
+        return max(cands, key=version_key) if cands else ""
+    return ""
+
+
+def steam_compat(opts):
+    """What Steam itself picked for an appid: {appid: build directory}.
+
+    Steam keeps one entry per app under CompatToolMapping in config.vdf, and that
+    is the half of "start it the way Steam does" worth copying. The other half —
+    SteamLinuxRuntime, the overlay — is not reproduced, and README says so.
+    """
+    home = home_of(opts)
+    tools = {}
+    for root in (f"{home}/.local/share/Steam", f"{home}/.steam/steam"):
+        try:
+            text = open(f"{root}/config/config.vdf", errors="replace").read()
+        except OSError:
+            continue
+        block = vdf_block(text, "CompatToolMapping")
+        # Each appid entry holds only plain values, so a brace-free body is safe.
+        for appid, body in re.findall(r'"(\d+)"\s*\{([^{}]*)\}', block):
+            name = re.search(r'"name"\s+"([^"]*)"', body)
+            build = proton_dir_for(home, name.group(1) if name else "")
+            if build:
+                tools[appid] = build
+    return tools
+
+
+def engine_row(engines, compat, gid, exe, default="proton", extra=()):
+    """The start argv, the engine it ended up as, and what the user picked.
+
+    auto keeps what the row would do anyway: a bare .exe from a folder runs under
+    Wine, anything this plugin produced runs under Proton. steam asks Steam's own
+    mapping for a shortcut's appid and falls back to Proton when it has nothing —
+    which is where a shortcut's default lands.
+    """
+    choice = (engines.get(gid) or "auto").lower()
+    engine = default if choice == "auto" else choice
+    build = ""
+    if engine == "steam":
+        build = compat.get(gid.split(":", 1)[1]) if gid.startswith("shortcut:") else ""
+        if not build:
+            engine = "proton"       # Steam has no answer for this one
+    if engine == "wine":
+        argv = [WINE_RUN, *extra, exe]
+    elif engine == "steam":
+        # The env prefix is a cheap way to say "this build, not the newest one";
+        # game-wine.sh already honours GAMESHELF_PROTON.
+        argv = ["env", "GAMESHELF_PROTON=" + build, WINE_RUN, "--proton", *extra, exe]
+    else:
+        argv = [WINE_RUN, "--proton", *extra, exe]
+    return argv, engine, choice
 
 
 def failure_status(state, what):
@@ -658,32 +1162,46 @@ def clean_title(name):
 
 
 def first_game(root):
-    """The starter the folder walk likes best under root, or None."""
+    """The starter the folder walk likes best under root, or None.
+
+    Resolved like every other path this module reports: ids, known_dirs and the
+    folder rows all use realpath, so a symlinked temp or game folder cannot give
+    the same file two names.
+    """
     for rank, path in walk_launchers(root, depth=DEPTH + 2):
         if rank < 5:
-            return path
+            return os.path.realpath(path)
     return None
 
 
-def scan_folders(opts, hidden, known_dirs, states, cache):
+def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
     """Rows for the folders you pointed at: games that are ready, and downloads
     that are not - an archive to unpack, an installer to run."""
     games, pending = [], 0
     home = home_of(opts)
+    walk = {} if walk is None else walk
+    unpacked = unpacked_titles(opts)
+    # Read once per scan, not once per row: a hundred rows must not re-parse
+    # Steam's config a hundred times.
+    engines, compat = engine_overrides(opts), steam_compat(opts)
     for folder in folder_list(opts):
 
         # A download keeps a row of its own: before unpacking it is all that
         # exists, and afterwards that row owns the game it produced (so the walk
         # below does not list the same game twice) with Remove archive as its
         # button.
-        for arc in sorted(archives_below(folder)):
-            real = os.path.realpath(arc)
+        for arc in sorted(cached_walk(folder, archives_below, walk)):
+            real = os.path.realpath(str(arc))
             gid = "file:" + real
             if gid in hidden:
                 continue
             state = states.get(real) or {}
             if not state and os.path.isdir(ARCHIVE.sub("", real)):
                 continue  # unpacked by hand already: the folder row has it
+            if not state and norm_title(clean_title(os.path.basename(ARCHIVE.sub("", real)))) in unpacked:
+                # Unpacked already, with the archive moved aside (measured: the
+                # same game showed up as Unpack beside its own playable row).
+                continue
             if not state:
                 answer = cached_answer(real, cache)
                 if answer is None:
@@ -702,7 +1220,7 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
             }
             if state.get("state") == "running" and not is_stale(state):
                 row["state"] = "running"
-                row["status"] = "Unpacking…"
+                row["status"] = running_status("Unpacking", state)
             elif state.get("state") == "failed" or is_stale(state):
                 row["state"] = "failed"
                 row["status"] = (failure_status(state, "Unpack") if state.get("error")
@@ -715,13 +1233,21 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
                 # only carries those once there is nothing left to unpack.
                 row["remove"] = {"trash": [GAME_SETUP, "remove", real, "--trash"],
                                  "delete": [GAME_SETUP, "remove", real, "--delete"]}
+                # The game's own folder can earn the same question: it exists
+                # because we unpacked it, and nothing else on the row can delete it.
+                rem = game_removal(opts, state.get("dest"))
+                if rem:
+                    row["removeGame"] = rem
                 if starter:
                     known_dirs.add(os.path.dirname(starter))
-                    row["launch"] = [WINE_RUN, "--proton", starter]
+                    # What we unpacked runs under Proton unless the game is told
+                    # otherwise; a bare .exe from a folder is a different row.
+                    row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                        engines, compat, row["id"], starter)
                     row["detail"] = "Unpacked · " + starter.replace(home, "~")
             games.append(row)
 
-        for rank, starter in walk_launchers(folder):
+        for rank, starter in cached_walk(folder, walk_launchers, walk):
             real = os.path.realpath(starter)
             gid = "file:" + real
             if gid in hidden:
@@ -739,17 +1265,26 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
                         "detail": "Installing · " + real.replace(home, "~"),
                         "launch": [], "action": "Install " + title,
                         "run": [GAME_SETUP, "install", real],
-                        "state": "running", "status": "Installing…",
+                        "state": "running", "status": running_status("Installing", state),
                     })
                 elif state.get("games"):
+                    # The state carries the paths the helper found, unresolved;
+                    # every id here is a realpath, so a symlinked prefix or game
+                    # folder cannot give one file two ids.
+                    prefix = state.get("prefix") or ""
+                    prefix = os.path.realpath(prefix) if prefix else ""
                     for exe in state["games"]:
-                        games.append({
-                            "id": "file:" + exe,
+                        exe = os.path.realpath(exe)
+                        gid = "file:" + exe
+                        row = {
+                            "id": gid,
                             "name": title,
                             "source": "folders",
                             "detail": "Installed · " + exe.replace(home, "~"),
-                            "launch": [WINE_RUN, "--proton", "--in", state.get("prefix", ""), exe],
-                        })
+                        }
+                        row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                            engines, compat, gid, exe, extra=("--in", prefix))
+                        games.append(row)
                 else:
                     row = {
                         "id": gid, "name": title, "source": "folders",
@@ -773,14 +1308,17 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
             known_dirs.add(os.path.dirname(real))
             name = re.sub(r"[._-]+", " ", _folder_title(os.path.dirname(real))).strip()
             if real.lower().endswith(".exe"):
-                # A bare Windows game: Wine, in a prefix of its own.
-                games.append({
+                # A bare Windows game: Wine, in a prefix of its own — unless the
+                # game is set to run under Proton.
+                row = {
                     "id": gid,
                     "name": name or os.path.basename(real),
                     "source": "folders",
                     "detail": "Wine \u00b7 " + real.replace(home, "~"),
-                    "launch": [WINE_RUN, real],
-                })
+                }
+                row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                    engines, compat, gid, real, default="wine")
+                games.append(row)
                 continue
             # A repack that lost its exec bits in the unpack still starts: a
             # script without +x is given to bash, because the kernel's EACCES is
@@ -811,6 +1349,7 @@ STEAM_SEARCH = "https://store.steampowered.com/api/storesearch/?cc=se&l=en&term=
 STEAM_DETAILS = "https://store.steampowered.com/api/appdetails?l=en&appids="
 COVER_TIMEOUT = 15
 COVER_QUERY = 2   # bump when the query changes: a cached miss is then retried
+RECENT_MAX = 10   # how many rows the Recent section repeats
 
 
 def cover_key(name):
@@ -865,11 +1404,12 @@ def http_json(url, timeout=COVER_TIMEOUT):
 
 
 def http_file(url, dest, timeout=COVER_TIMEOUT):
+    limit = 8 << 20        # Valve's header art is a few hundred kB; cap the read
     try:
         import urllib.request
         with urllib.request.urlopen(url, timeout=timeout) as r:
-            data = r.read()
-        if len(data) < 1024:          # a placeholder or an error page
+            data = r.read(limit + 1)
+        if len(data) < 1024 or len(data) > limit:   # a placeholder, an error page or a wrong URL
             return False
         tmp = dest + ".part"
         with open(tmp, "wb") as f:
@@ -906,6 +1446,74 @@ def urllib_quote(text):
     return urllib.parse.quote(text)
 
 
+COMPAT_TTL = 7 * 24 * 3600      # ProtonDB tiers move slowly; a week is plenty
+
+
+def protondb_json(appid, timeout=COVER_TIMEOUT):
+    """ProtonDB's summary for one Steam app, {} when it has no reports at all.
+
+    The difference between the two failures matters: "nobody has reported this" is
+    an answer worth remembering, "the network was down" is not.
+    """
+    import urllib.error
+    import urllib.request
+    try:
+        request = urllib.request.Request(
+            f"https://www.protondb.com/api/v1/reports/summaries/{appid}.json",
+            headers={"User-Agent": "GameShelf/1.5"})
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            return json.loads(r.read(1 << 20))
+    except urllib.error.HTTPError as e:
+        return {} if e.code == 404 else None
+    except Exception:
+        return None
+
+
+def compat_cache(opts):
+    """{appid: {tier, score, total, at}} beside the task states."""
+    path = os.path.join(os.path.dirname(state_dir(opts)), "protondb.json")
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    return path, (data if isinstance(data, dict) else {})
+
+
+def compat_pass(opts):
+    """ProtonDB's verdict per Steam appid: one request per game, a week apart.
+
+    Out of band, like the covers: opening the panel must never wait on the net.
+    ProtonDB is a volunteer service, so the pass is sequential and the answer is
+    kept — an appid with no reports is remembered too, or it would be asked again
+    on every open.
+    """
+    if os.environ.get("GAMESHELF_COMPAT") == "0":
+        return 0
+    path, cache = compat_cache(opts)
+    now, fetched = time.time(), 0
+    for row in scan_steam(home_of(opts), HiddenIds()):
+        appid = row["id"].split(":", 1)[1]
+        entry = cache.get(appid) or {}
+        if now - float(entry.get("at") or 0) < COMPAT_TTL:
+            continue
+        got = protondb_json(appid)
+        if got is None:
+            continue            # the network failed: do not remember that as an answer
+        cache[appid] = {"tier": str(got.get("tier") or ""),
+                        "score": got.get("score") or 0,
+                        "total": got.get("total") or 0,
+                        "at": now}
+        fetched += 1
+        time.sleep(1)           # a volunteer API; a hundred games should not hammer it
+    if fetched:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump(cache, f, indent=0, sort_keys=True)
+        os.replace(path + ".tmp", path)
+    return fetched
+
+
 def covers_pass(opts):
     """Answer every row that has no picture. Runs out of band, one at a time."""
     if os.environ.get("GAMESHELF_COVERS") == "0":
@@ -930,12 +1538,30 @@ def covers_pass(opts):
     return done
 
 
+class HiddenIds(set):
+    """The ids a run was told to hide, remembering which of them matched.
+
+    An id that hides nothing is a typo, and silence makes it look like the
+    setting worked. Every `gid in hidden` site needs no change for this.
+    """
+
+    def __init__(self, ids=()):
+        set.__init__(self, ids)
+        self.matched = set()
+
+    def __contains__(self, item):
+        if set.__contains__(self, item):
+            self.matched.add(item)
+            return True
+        return False
+
+
 def scan(opts):
     home = home_of(opts)
     sources = opts.get("sources") or list(SOURCE_LABELS)
     if isinstance(sources, str):
         sources = [s.strip() for s in sources.split(",")]
-    hidden = set(opts.get("hidden") or [])
+    hidden = HiddenIds(opts.get("hidden") or [])
     errors, games = [], []
 
     if "steam" in sources:
@@ -945,7 +1571,12 @@ def scan(opts):
             errors.append(f"steam: {e}")
     if "shortcuts" in sources:
         try:
-            games += scan_shortcuts(home, hidden)
+            found, gone = scan_shortcuts(opts, home, hidden)
+            games += found
+            if gone:
+                shown = ", ".join(sorted(gone)[:3]) + ("…" if len(gone) > 3 else "")
+                errors.append("%d shortcut%s point at files that are gone: %s — fix them in Steam"
+                              % (len(gone), "" if len(gone) == 1 else "s", shown))
         except Exception as e:
             errors.append(f"shortcuts: {e}")
     if "lutris" in sources:
@@ -970,11 +1601,19 @@ def scan(opts):
     if "folders" in sources:
         try:
             _, cache = archive_cache(opts)
+            walk = walk_cache(opts)
             found, pending_archives = scan_folders(opts, hidden, used_exe,
-                                                   read_states(state_dir(opts)), cache)
+                                                   read_states(state_dir(opts)), cache, walk)
             games += found
+            # Written only when a walk actually changed: a second scan of the same
+            # folders must not touch the disk.
+            if walk != walk_cache(opts):
+                _write_json(walk_cache_path(opts), walk)
         except Exception as e:
             errors.append(f"folders: {e}")
+
+    # One row per title, after every source has had its say.
+    games = merge_titles(games)
 
     for g in games:
         g.setdefault("detail", "")
@@ -992,11 +1631,107 @@ def scan(opts):
             # an answer, and asking again would open a process on every panel.
             missing.add(cover_key(g.get("name") or ""))
     games.sort(key=lambda g: (g["source"], str(g["name"]).lower()))
+    # The launch log game-watch.sh keeps: when a game last ran, and how long its
+    # window was up. A minute is the first length worth printing.
+    log = launched_log(opts)
+    for g in games:
+        entry = log.get(g.get("id")) or {}
+        if entry.get("at"):
+            g["lastPlayed"] = int(entry["at"])
+        if float(entry.get("played") or 0) >= 60:
+            g["played"] = int(entry["played"])
+            g["detail"] = (g["detail"] + " · " if g["detail"] else "") + \
+                "played " + elapsed_text(g["played"])
+    # What each game folder takes on disk: measured out of band by --sizes and
+    # remembered by folder mtime, so no row waits for a terabyte of du.
+    sizes = sizes_cache(opts)
+    for g in games:
+        entry = sizes.get(row_game_dir(g, opts)) or {}
+        if entry.get("b") is None:
+            continue
+        g["bytes"] = int(entry["b"])
+        # A download already prints the size the classifier measured; two numbers for
+        # one file is how you stop trusting both.
+        # The size is its own column in the panel now, so it is not repeated in the
+        # detail line: one number, in the place you scan for it.
+        if not str(g.get("action") or "").startswith(("Unpack", "Install")):
+            g["size"] = human_bytes(g["bytes"])
+    # A download's size is its file's, and it costs one stat: the rows that point at
+    # an archive carry the number the filter needs.
+    for g in games:
+        if g.get("bytes"):
+            continue
+        last = (g.get("run") or [""])[-1]
+        if isinstance(last, str) and os.path.isfile(last):
+            try:
+                g["bytes"] = os.stat(last).st_size
+            except OSError:
+                pass
+    size_stale = sum(1 for d in game_dirs(games, opts) if (sizes.get(d) or {}).get("b") is None)
+    # Where the game lives, for the panel's Open folder: its own folder, or the
+    # prefix an installer made — saves sit in one of those two.
+    shared = {}
+    for g in games:
+        d = row_game_dir(g, opts)
+        if d:
+            shared.setdefault(d, set()).add(str(g.get("name")))
+    for g in games:
+        folder = row_game_dir(g, opts)
+        # A folder several games share is a container, not a game: opening it would
+        # open the pile instead of the game.
+        if len(shared.get(folder, ())) > 1:
+            folder = ""
+        argv = g.get("launch") or []
+        if not (folder and os.path.isdir(folder)) and "--in" in argv:
+            at = argv.index("--in")
+            if at + 1 < len(argv) and os.path.isdir(argv[at + 1]):
+                folder = argv[at + 1]
+        if folder and os.path.isdir(folder):
+            g["folder"] = folder
+    # Launch arguments per game, appended to the row's own argv. A launcher row
+    # (steam://, xdg-open, gtk-launch) takes none of ours: Steam owns that one.
+    overrides = args_overrides(opts)
+    for g in games:
+        text = overrides.get(g["id"])
+        argv = g.get("launch") or []
+        if not text or not argv or not os.path.isabs(str(argv[0])):
+            continue
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            continue    # a bad entry must never break a scan
+        g["launch"] = list(argv) + words
+        g["args"] = text
+        g["detail"] = (g["detail"] + " · " if g["detail"] else "") + text
+    # A Recent section on top: the same rows again, newest first, so the ten you
+    # actually play are not a hundred rows down. The bar count skips them.
+    recent = sorted((g for g in games if g.get("lastPlayed")),
+                    key=lambda g: -g["lastPlayed"])[:RECENT_MAX]
+    for g in reversed(recent):
+        row = dict(g, source="recent", dupeOf=g["id"])
+        games.insert(0, row)
     counts = {}
     for g in games:
         counts[g["source"]] = counts.get(g["source"], 0) + 1
-    return {"games": games, "counts": counts, "errors": errors,
-            "pendingClassification": pending_archives, "pendingCovers": len(missing)}
+    for gid in sorted(set(hidden) - hidden.matched):
+        errors.append("hidden id matched nothing: " + gid)
+    # ProtonDB's word travels with the row, so the panel can colour it without
+    # touching the network. Counted separately: the pass runs out of band.
+    _, compat = compat_cache(opts) if os.environ.get("GAMESHELF_COMPAT") != "0" else (None, {})
+    compat_stale, now = 0, time.time()
+    for g in games:
+        if g.get("source") != "steam":
+            continue                # ProtonDB is keyed by Steam appid, nothing else
+        entry = compat.get(g["id"].split(":", 1)[1]) or {}
+        if entry.get("tier"):
+            g["compat"] = {"tier": entry["tier"], "total": entry.get("total") or 0}
+        if now - float(entry.get("at") or 0) >= COMPAT_TTL:
+            compat_stale += 1
+    return {"schema": SCHEMA, "games": games, "counts": counts, "errors": errors,
+            "folders": folder_list(opts),
+            "pendingClassification": pending_archives, "pendingCovers": len(missing),
+            "sizeStale": size_stale,
+            "compatStale": compat_stale, "collapsed": collapsed_sources(opts)}
 
 
 # ── Self-check ───────────────────────────────────────────────────────────────
@@ -1004,6 +1739,10 @@ def scan(opts):
 def selftest():
     """Fixture tree: every source must find its game and skip the noise."""
     tmp = tempfile.mkdtemp(prefix="gameshelf-")
+    # The fixture is the only home this run may see. A test that inherits the
+    # caller's TMPDIR/HOME fails on the caller, not on the code.
+    os.environ["HOME"] = tmp
+    os.environ["XDG_DATA_HOME"] = os.path.join(tmp, "xdg")
     # Mirror the real layout: the default library is listed in the vdf, and the
     # appmanifests live in <library>/steamapps/.
     os.makedirs(f"{tmp}/.steam/steam/steamapps")
@@ -1032,6 +1771,15 @@ def selftest():
     open(f"{tmp}/games/Guacamelee/files/game-root/Guacamelee.exe", "w").write("MZ")
     open(f"{tmp}/games/Guacamelee/start.n.sh", "w").write("#!/bin/sh\n")
     os.chmod(f"{tmp}/games/Guacamelee/start.n.sh", 0o755)
+    # A checksum receipt beside the game is not a second game, even when the
+    # unpack gives it the exec bit (repacks ship .md5/.sfv next to the files).
+    os.makedirs(f"{tmp}/games/Md5Pack")
+    open(f"{tmp}/games/Md5Pack/start.md5", "w").write("d41d8cd98f00b204e9800998ecf8427e  game.exe\n")
+    os.chmod(f"{tmp}/games/Md5Pack/start.md5", 0o755)
+    # A repack ships its own checksum tool too: an .exe, so only its name says it
+    # is not the game you came for.
+    os.makedirs(f"{tmp}/games/Md5Pack/MD5")
+    open(f"{tmp}/games/Md5Pack/MD5/QuickSFV.EXE", "w").write("MZ")
     json.dump({"games": [{"app_name": "abc", "title": "Vampire Crawler", "runner": "sideload",
                           "install": {"executable": f"{tmp}/games/vc/start.sh"}}]},
               open(f"{tmp}/.config/heroic/sideload_apps/library.json", "w"))
@@ -1051,10 +1799,38 @@ def selftest():
 
     shortcuts_dir = f"{tmp}/.steam/steam/userdata/0/config"
     os.makedirs(shortcuts_dir)
+    # Outside every scanned folder, so the exe itself never becomes a folder row.
+    os.makedirs(f"{tmp}/shortcut-exes")
+    tiny = f"{tmp}/shortcut-exes/TinyBubbles.exe"
+    nomap = f"{tmp}/shortcut-exes/NoMap.exe"
+    open(tiny, "w").write("MZ")
+    open(nomap, "w").write("MZ")
     open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
-        {"name": "Tiny Bubbles.exe", "exe": f"{tmp}/games/TinyBubbles.exe", "appid": 987654},
+        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654},
         {"name": "No appid at all"},   # nothing to launch with: must be skipped
+        # A shortcut outlives its file: this one must not become a dead row.
+        {"name": "Gone Game.exe", "exe": f"{tmp}/shortcut-exes/Nowhere.exe", "appid": 111222},
+        # One that Steam has no mapping for: the .exe falls back to Proton.
+        {"name": "No Map.exe", "exe": nomap, "appid": 555666},
     ]))
+
+    # Steam's own compat answer, which a shortcut's default follows. config.vdf is
+    # a text VDF, unlike shortcuts.vdf, so it is read as text.
+    common = f"{tmp}/.steam/steam/steamapps/common"
+    os.makedirs(f"{tmp}/.steam/steam/config")
+    os.makedirs(f"{common}/Proton - Experimental")
+    os.makedirs(f"{common}/Proton 10.0")   # a newer build must not win over the map
+    open(f"{tmp}/.steam/steam/config/config.vdf", "w").write(
+        '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+        '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n\t\t\t\t\t"987654"\n\t\t\t\t\t{\n'
+        '\t\t\t\t\t\t"name"\t\t"proton_experimental"\n\t\t\t\t\t\t"config"\t\t""\n'
+        '\t\t\t\t\t\t"priority"\t\t"250"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n')
+
+    # ProtonDB's verdicts, cached the way the out-of-band pass leaves them: the
+    # panel only ever reads this file, it never asks the network itself.
+    os.makedirs(f"{tmp}/xdg/gameshelf", exist_ok=True)
+    open(f"{tmp}/xdg/gameshelf/protondb.json", "w").write(json.dumps(
+        {"123": {"tier": "gold", "score": 0.87, "total": 42, "at": time.time()}}))
 
     # Desktop entries: a game, a launcher, a Steam shortcut and a hidden one.
     apps = f"{tmp}/.local/share/applications"
@@ -1072,8 +1848,9 @@ def selftest():
     desktop("valheim", "Valheim", "steam steam://rungameid/892970")
     desktop("nodisplay", "Secret Game", "secret", extra="NoDisplay=true\n")
 
-    out = scan({"home": tmp, "sources": ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"],
-                "folders": [f"{tmp}/games"], "desktopDirs": [apps]})
+    opts = {"home": tmp, "sources": ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"],
+            "folders": [f"{tmp}/games"], "desktopDirs": [apps]}
+    out = scan(opts)
     ids = {g["id"]: g for g in out["games"]}
     # An entry's own Icon= is a path or a theme name, and nothing else gets one.
     assert ids["desktop:tiny-game"].get("iconFile") == "/usr/share/pixmaps/tiny.png", \
@@ -1081,11 +1858,40 @@ def selftest():
     assert ids["desktop:pic-game"].get("iconName") == "pic-game", ids["desktop:pic-game"]
     assert "desktop:nodisplay" not in ids, "a NoDisplay entry is never a row"
     assert "steam:123" in ids, ids
+    # ProtonDB's word rides along, and only for a Steam appid: a folder game has
+    # no page to ask about.
+    assert ids["steam:123"].get("compat") == {"tier": "gold", "total": 42}, ids["steam:123"]
+    assert "compat" not in ids["desktop:pic-game"], ids["desktop:pic-game"]
+    assert out["compatStale"] == 0, out["compatStale"]
     assert "steam:9" not in ids, "Proton is not a game"
     assert ids["heroic:abc"]["launch"] == [f"{tmp}/games/vc/start.sh"], ids["heroic:abc"]
     assert "lutris:lutris-demo" in ids, ids
     folders = [g for g in out["games"] if g["source"] == "folders"]
     assert sorted(g["name"] for g in folders) == ["Guacamelee", "OldPack", "Toys Shop Tidy Up"], folders
+    # Only a game inside the games dir has a folder to open: a download has none,
+    # and neither does a game kept outside it.
+    assert not any(g.get("folder") for g in folders), "games outside the games dir have no folder"
+    # Launch arguments: appended to a row that starts a real argv, and never to a
+    # launcher row (steam://, xdg-open) that owns its own command line.
+    guac_id = [g["id"] for g in folders if g["name"] == "Guacamelee"][0]
+    assert set_args(opts, guac_id, "-windowed -dx11") is not None
+    row = [g for g in scan(opts)["games"] if g["id"] == guac_id][0]
+    assert row["launch"][-2:] == ["-windowed", "-dx11"], row["launch"]
+    assert row.get("args") == "-windowed -dx11" and "-windowed -dx11" in row["detail"], row
+    team_id = [g["id"] for g in scan(opts)["games"] if g["source"] == "steam"][0]
+    before = [g for g in scan(opts)["games"] if g["id"] == team_id][0]["launch"]
+    set_args(opts, team_id, "-nope")
+    after = [g for g in scan(opts)["games"] if g["id"] == team_id][0]
+    assert after["launch"] == before and "args" not in after, "a launcher row takes no arguments"
+    assert set_args(opts, guac_id, "-a \"b") is None, "unbalanced quotes are refused"
+    assert args_overrides(opts)[guac_id] == "-windowed -dx11", "a refused write changes nothing"
+    set_args(opts, guac_id, "")
+    assert guac_id not in args_overrides(opts), "empty arguments leave no entry"
+    assert [g for g in scan(opts)["games"] if g["id"] == guac_id][0]["launch"][-1] != "-dx11", \
+        "cleared arguments are gone from the command line"
+    assert not [g for g in folders if "md5" in g["id"].lower()], "a checksum file is not a game"
+    # QuickSFV.EXE is an .exe, so the extension cannot say it: the name has to.
+    assert not [g for g in folders if g["name"] == "MD5"], "the repack's checksum tool is not a game"
     # realpath: TMPDIR is a symlinked path on this box and the ids are real paths.
     old = os.path.realpath(f"{tmp}/games/OldPack/start.sh")
     assert ids["file:" + old]["launch"] == ["bash", old], \
@@ -1095,9 +1901,25 @@ def selftest():
     guac = os.path.realpath(f"{tmp}/games/Guacamelee/start.n.sh")
     assert ids["file:" + guac]["launch"] == [guac], \
         "the native starter wins over the .exe deeper in the same repack"
-    assert out["counts"]["shortcuts"] == 1, "the entry without an appid is not launchable"
+    # The prefix a game gets climbs past the same container folder the row's
+    # title does, and the two lists live in different languages: assert they
+    # still name the same thing.
+    prefix = subprocess.run(["bash", WINE_RUN, "--prefix", toy], capture_output=True, text=True,
+                            env=dict(os.environ, GAMESHELF_WINE_DIR=f"{tmp}/wine")).stdout.strip()
+    assert os.path.basename(prefix).startswith("Toys.Shop.Tidy.Up-"), prefix
+    assert out["counts"]["shortcuts"] == 2, "the entry without an appid is not launchable"
     assert ids["shortcut:987654"]["name"] == "Tiny Bubbles", ids["shortcut:987654"]
-    assert ids["shortcut:987654"]["launch"] == ["xdg-open", "steam://rungameid/987654"]
+    # The shortcut's default is Steam's own pick (proton_experimental, mapped in
+    # config.vdf), run by this repo's Proton because Steam cannot launch the id.
+    experimental = f"{common}/Proton - Experimental"
+    assert ids["shortcut:987654"]["launch"] == ["env", "GAMESHELF_PROTON=" + experimental,
+                                                WINE_RUN, "--proton", tiny], ids["shortcut:987654"]
+    assert ids["shortcut:987654"]["engine"] == "steam", ids["shortcut:987654"]
+    # Nothing mapped: a Windows shortcut falls back to the newest Proton build.
+    assert ids["shortcut:555666"]["launch"] == [WINE_RUN, "--proton", nomap], ids["shortcut:555666"]
+    assert ids["shortcut:555666"]["engine"] == "proton", ids["shortcut:555666"]
+    assert "shortcut:111222" not in ids, "a shortcut pointing at a missing file is not a row"
+    assert any("gone" in e and "Gone Game" in e for e in out["errors"]), out["errors"]
     assert ids["desktop:tiny-game"]["launch"][:2] == ["gio", "launch"], ids["desktop:tiny-game"]
     assert not [i for i in ("desktop:steam", "desktop:net.lutris.Lutris", "desktop:valheim",
                             "desktop:nodisplay") if i in ids], \
@@ -1133,6 +1955,11 @@ def selftest():
     os.makedirs(f"{tmp}/Games/Ball.Game/game")
     open(f"{tmp}/Games/Ball.Game/game/Ball.exe", "w").write("MZ")
     state_of(f"{dl}/Ball.Game.zip", "state=ready", "kind=unpack", f"dest={tmp}/Games/Ball.Game")
+    # An archive kept in another folder while the game it holds is already unpacked:
+    # the download is not a second offer, and its row would say Unpack forever.
+    os.makedirs(f"{tmp}/Games/Shelf.Game/game")
+    open(f"{tmp}/Games/Shelf.Game/game/Shelf.exe", "w").write("MZ")
+    zip_of(f"{dl}/Shelf.Game.zip", ["Shelf.Game/game/Shelf.exe"])
     # Being unpacked right now.
     open(f"{dl}/Town.to.City.rar", "w").write("Rar!")
     state_of(f"{dl}/Town.to.City.rar", "state=running", "kind=unpack", f"dest={tmp}/Games")
@@ -1202,6 +2029,10 @@ def selftest():
     town = ids3["file:" + os.path.realpath(f"{dl}/Town.to.City.rar")]
     assert town["state"] == "running" and town["status"] == "Unpacking…", town
     assert town["launch"] == [] and town["action"] == "Unpack", town
+    # Remove game names the folder we unpacked into, never the download.
+    assert ball["removeGame"]["trash"][-2:] == [os.path.realpath(f"{tmp}/Games/Ball.Game"), "--trash"], ball
+    assert "file:" + os.path.realpath(f"{dl}/Shelf.Game.zip") not in ids3, \
+        "an archive whose game is already unpacked is not a row"
     fit = ids3["file:" + os.path.realpath(f"{dl}/Teardown [FitGirl Repack]/Setup.exe")]
     assert fit["action"] == "Install Teardown" and fit["name"] == "Teardown", fit
     broken = ids3["file:" + os.path.realpath(f"{dl}/Broken.Game/setup.exe")]
@@ -1214,7 +2045,7 @@ def selftest():
     stuck = ids3["file:" + os.path.realpath(f"{dl}/Stuck.Install/setup.exe")]
     assert stuck["state"] == "failed" and "interrupted" in stuck["status"], stuck
     fresh = ids3["file:" + os.path.realpath(f"{dl}/Fresh.Install/setup.exe")]
-    assert fresh["state"] == "running" and fresh["status"] == "Installing…", fresh
+    assert fresh["state"] == "running" and fresh["status"].startswith("Installing…"), fresh
     border = ids3["file:" + os.path.realpath(f"{tmp}/pfx/drive_c/Games/Borderlands/game/Borderlands4.exe")]
     assert border["name"] == "Borderlands 4", border
     assert border["launch"] == [WINE_RUN, "--proton", "--in", os.path.realpath(f"{tmp}/pfx"),
@@ -1228,8 +2059,174 @@ def selftest():
         "the folder row still lists the unpacked twin"
 
     out2 = scan({"home": tmp, "sources": ["steam"], "folders": [f"{tmp}/games"],
-                 "hidden": ["steam:123"]})
+                 "hidden": ["steam:123", "steam:999999"]})
     assert out2["games"] == [], out2
+    # An id that hides nothing is a typo: saying so is the only way a hidden
+    # setting stops looking like it worked.
+    assert any("steam:999999" in e for e in out2["errors"]), out2["errors"]
+    assert not any("steam:123" in e for e in out2["errors"]), out2["errors"]
+    # The default folder list answers only a scan that carries no `folders` at
+    # all: a list the panel emptied is a choice and must stay empty.
+    assert folder_list({}) == [os.path.expanduser(f) for f in DEFAULT_FOLDERS], folder_list({})
+    assert folder_list({"folders": []}) == [] and folder_list({"folders": ""}) == [], "an emptied list is not replaced"
+    # ~ must follow the caller's home, not the process's: otherwise the `home`
+    # test hook lies and any embedding scans the real home folder.
+    assert folder_list({"home": tmp, "folders": ["~/Games", "~"]}) == [f"{tmp}/Games", tmp], \
+        folder_list({"home": tmp, "folders": ["~/Games", "~"]})
+    assert out3["folders"] == [dl, f"{tmp}/Games"], out3["folders"]
+    assert out3["schema"] == SCHEMA, out3["schema"]
+
+    # ── Per-game engine ──────────────────────────────────────────────────
+    # One game at a time: a launcher-wide switch cannot fix the one title that
+    # only works the other way round.
+    eng = {"home": tmp, "sources": ["shortcuts", "folders"], "folders": [f"{tmp}/games"],
+           "stateDir": f"{tmp}/eng-test"}
+
+    def eng_get(gid):
+        return {g["id"]: g for g in scan(eng)["games"]}[gid]
+
+    assert eng_get("shortcut:987654")["engineChoice"] == "auto", eng_get("shortcut:987654")
+    set_engine(eng, "shortcut:987654", "wine")
+    got = eng_get("shortcut:987654")
+    assert got["launch"] == [WINE_RUN, tiny] and got["engine"] == "wine", got
+    # A bare .exe the other way round: Wine by default, Proton when asked.
+    assert eng_get("file:" + toy)["launch"] == [WINE_RUN, toy], eng_get("file:" + toy)
+    set_engine(eng, "file:" + toy, "proton")
+    got = eng_get("file:" + toy)
+    assert got["launch"] == [WINE_RUN, "--proton", toy] and got["engine"] == "proton", got
+    # auto is the absence of an entry, not a stored value.
+    set_engine(eng, "shortcut:987654", "auto")
+    assert engine_overrides(eng) == {"file:" + toy: "proton"}, engine_overrides(eng)
+    assert eng_get("shortcut:987654")["engine"] == "steam", "auto is Steam's answer again"
+
+    # A folded section is a line in a file, not panel memory: it survives a reopen,
+    # and folding nothing leaves no file behind.
+    assert out["collapsed"] == [], out["collapsed"]
+    set_collapsed(eng, ["steam", "heroic"])
+    assert collapsed_sources(eng) == ["steam", "heroic"], collapsed_sources(eng)
+    set_collapsed(eng, [])
+    assert not os.path.exists(collapsed_path(eng)), "nothing folded leaves no file"
+
+    # An old verdict still colours the row; the count is what makes the panel's
+    # out-of-band pass ask again.
+    open(f"{tmp}/xdg/gameshelf/protondb.json", "w").write(json.dumps(
+        {"123": {"tier": "gold", "total": 42, "at": 0}}))
+    old = scan({"home": tmp, "sources": ["steam"]})
+    assert old["compatStale"] == 1, old["compatStale"]
+    assert old["games"][0]["compat"]["tier"] == "gold", old["games"][0]
+
+    # The launch log: a game that ran is repeated in Recent, newest first, and the
+    # time it was up is part of the row it repeats.
+    open(f"{tmp}/xdg/gameshelf/launched.json", "w").write(json.dumps(
+        {"steam:123": {"at": 1700000000, "played": 3700, "name": "Tiny"}}))
+    withlog = scan({"home": tmp, "sources": ["steam"]})
+    assert withlog["counts"].get("recent") == 1, withlog["counts"]
+    recent_row = withlog["games"][0]
+    assert recent_row["source"] == "recent" and recent_row["dupeOf"] == "steam:123", recent_row
+    assert "played 1h 01m" in recent_row["detail"], recent_row["detail"]
+    # A minute is the first length worth printing: a quick test launch says nothing.
+    open(f"{tmp}/xdg/gameshelf/launched.json", "w").write(json.dumps(
+        {"steam:123": {"at": 1700000000, "played": 40}}))
+    assert "played" not in scan({"home": tmp, "sources": ["steam"]})["games"][0]["detail"], \
+        "a 40-second launch is not a played time"
+    os.remove(f"{tmp}/xdg/gameshelf/launched.json")
+
+    # How long a row has been working, and whether it is still working at all.
+    assert elapsed_text(45) == "45s" and elapsed_text(125) == "2m 5s" \
+        and elapsed_text(3725) == "1h 02m", "elapsed text"
+    # A script run by its shebang, exactly like the real helper: `/bin/sh
+    # <path>/game-setup.sh unpack` keeps the name in cmdline. (A `sh -c` stub does
+    # not — dash execs a single command and the name disappears, measured.)
+    fake_helper = os.path.join(tmp, "bin", "game-setup.sh")
+    os.makedirs(os.path.dirname(fake_helper), exist_ok=True)
+    open(fake_helper, "w").write("#!/bin/sh\nsleep 30\n")
+    os.chmod(fake_helper, 0o755)
+    helper = subprocess.Popen([fake_helper, "unpack"])
+    try:
+        # The child is between fork and exec for a moment; wait for its cmdline.
+        for _ in range(50):
+            if helper_alive(helper.pid):
+                break
+            time.sleep(0.02)
+        # A live helper is not stale however old the timestamp is; a retry there
+        # would extract the same archive a second time.
+        assert not is_stale({"state": "running", "since": 1, "pid": helper.pid}), \
+            "a live helper is not stale"
+    finally:
+        helper.kill()
+        helper.wait()
+    assert is_stale({"state": "running", "since": 1, "pid": helper.pid}), \
+        "a dead helper goes stale"
+    assert is_stale({"state": "running", "since": 1}), \
+        "a task with no pid falls back to the age rule: old means stale"
+    assert not is_stale({"state": "running", "since": time.time()}), \
+        "a task that just started is not stale"
+    # Two rows for one title are one game: the playable one keeps the slot and the
+    # other hands over its button, named by its folder where the labels collide.
+    merged = merge_titles([
+        {"source": "folders", "name": "Teardown", "action": "Install Teardown",
+         "run": ["/x/repack-a/Setup.exe"]},
+        {"source": "folders", "name": "Teardown", "action": "Install Teardown",
+         "run": ["/x/repack-b/Install.exe"]},
+        {"source": "folders", "name": "Reshine", "action": "Install Reshine",
+         "run": ["/x/Reshine/Setup.exe"]},
+        {"source": "folders", "name": "Reshine", "action": "Unpack",
+         "run": ["/x/Reshine.rar"]},
+        {"source": "folders", "name": "Playable", "launch": ["wine", "g.exe"]},
+        {"source": "folders", "name": "Playable", "action": "Unpack", "run": ["/x/p.rar"]},
+        {"source": "steam", "name": "Teardown", "launch": ["steam", "-applaunch", "1"]},
+    ])
+    assert len(merged) == 4, [g["name"] for g in merged]
+    folder_rows = [g for g in merged if g["source"] == "folders"]
+    td = [g for g in folder_rows if g["name"] == "Teardown"][0]
+    assert td["action"] == "Install Teardown", td
+    assert td["extraActions"][0]["label"] == "Install Teardown · repack-b", td["extraActions"]
+    rs = [g for g in folder_rows if g["name"] == "Reshine"][0]
+    assert rs["extraActions"][0]["label"] == "Unpack", rs   # a different verb needs no folder
+    pl = [g for g in folder_rows if g["name"] == "Playable"][0]
+    assert pl.get("launch") and pl["extraActions"][0]["label"] == "Unpack", pl
+    # The same title in two sources is two games: Steam's copy and the folder's.
+    assert len([g for g in merged if g["name"] == "Teardown"]) == 2, merged
+
+    # A folder walk answers from the cache until the folder itself changes: content
+    # in a file does not move a directory's mtime, adding or removing one does.
+    walked = os.path.join(tmp, "walked")
+    os.makedirs(os.path.join(walked, "Some Game"))
+    exe = os.path.join(walked, "Some Game", "game.exe")
+    open(exe, "w").write("")
+    walk_c = {}
+    first_walk = cached_walk(walked, walk_launchers, walk_c)
+    assert first_walk, first_walk
+    open(exe, "w").write("xx")
+    assert cached_walk(walked, walk_launchers, walk_c) == first_walk, "cache hit"
+    os.remove(exe)
+    assert cached_walk(walked, walk_launchers, walk_c) == [], "rewalked"
+
+    # A game folder is only removable inside the games dir, never the dir itself.
+    os.makedirs(os.path.join(tmp, "Games", "Ours", "game"))
+    os.makedirs(os.path.join(tmp, "elsewhere"))
+    assert game_removal({"home": tmp}, os.path.join(tmp, "Games", "Ours")), "ours is removable"
+    assert not game_removal({"home": tmp}, os.path.join(tmp, "elsewhere")), "outside is not ours"
+    assert not game_removal({"home": tmp}, os.path.join(tmp, "Games")), "the dir itself is not a game"
+    assert not game_removal({"home": tmp}, ""), "nothing names nothing"
+
+    # What a game folder takes: read from the folder, remembered by its mtime, and
+    # printed on the row it belongs to. Bytes are read at a glance, not counted.
+    assert human_bytes(1536) == "1.5 KB" and human_bytes(850 * (1 << 20)) == "850 MB" \
+        and human_bytes(42 * (1 << 30)) == "42 GB" and human_bytes(0) == "0 B", "human bytes"
+    os.makedirs(f"{tmp}/Games/Sized Game/game")
+    with open(f"{tmp}/Games/Sized Game/game/s.exe", "wb") as fh:
+        fh.write(b"MZ" + b"x" * 4096)   # a starter, or the row does not exist
+    sized_opts = {"home": tmp, "sources": ["folders"], "folders": [f"{tmp}/Games"]}
+    assert scan(sized_opts)["sizeStale"] >= 1, "a game folder with no size is stale"
+    sizes_pass(sized_opts)
+    key = os.path.realpath(f"{tmp}/Games/Sized Game")
+    assert (sizes_cache(sized_opts).get(key) or {}).get("b", 0) >= 4096, sizes_cache(sized_opts)
+    sized = [g for g in scan(sized_opts)["games"] if g["name"] == "Sized Game"]
+    assert sized[0].get("folder", "").endswith("/Games/Sized Game"), sized[0].get("folder")
+    assert sized and sized[0].get("size"), sized
+    assert scan(sized_opts)["sizeStale"] == 0, "measured folders are not stale"
+
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 
 
@@ -1247,8 +2244,49 @@ def main():
     # open never waits for a 16 GB rar.
     # --covers: the out-of-band pass that finds pictures for rows that came from
     # a folder, so a panel open never waits for Steam.
+    if "--engine" in sys.argv:
+        # One game's engine, for the panel's button and for a shell over ssh:
+        #   scan-games.py --engine 'steam:123' wine|proton|steam|auto
+        at = sys.argv.index("--engine")
+        if len(sys.argv) < at + 3:
+            print("usage: --engine <game id> <auto|wine|proton|steam>", file=sys.stderr)
+            return 2
+        print(json.dumps(set_engine(opts, sys.argv[at + 1], sys.argv[at + 2]), sort_keys=True))
+        return 0
+    if "--args" in sys.argv:
+        # One game's launch arguments, as the panel's dialog leaves them:
+        #   scan-games.py --args '{"id": "file:/…/x.exe", "args": "-windowed"}'
+        at = sys.argv.index("--args")
+        try:
+            data = json.loads(sys.argv[at + 1])
+        except (IndexError, ValueError):
+            print('usage: --args \'{"id": <game id>, "args": "<words>"}\'', file=sys.stderr)
+            return 2
+        kept = set_args(opts, str(data.get("id") or ""), str(data.get("args") or ""))
+        if kept is None:
+            print("unbalanced quotes in arguments", file=sys.stderr)
+            return 2
+        print(json.dumps(kept, sort_keys=True))
+        return 0
+    if "--collapse" in sys.argv:
+        # Which sections are folded, as the panel's header clicks leave it:
+        #   scan-games.py --collapse "steam,heroic"     ("" folds nothing)
+        at = sys.argv.index("--collapse")
+        value = sys.argv[at + 1] if len(sys.argv) > at + 1 else ""
+        print(json.dumps(set_collapsed(opts, [s.strip() for s in value.split(",")])))
+        return 0
+    if "--compat" in sys.argv:
+        # ProtonDB, one appid at a time, a week between asks: the panel colours a
+        # row from the cache this fills.
+        print(compat_pass(opts))
+        return 0
     if "--covers" in sys.argv:
         covers_pass(opts)
+        return
+    # --sizes: what each game folder takes, measured out of band so a cold du never
+    # stands between the panel and its rows.
+    if "--sizes" in sys.argv:
+        print("sizes:", sizes_pass(opts))
         return
     if "--classify" in sys.argv:
         classify_archives(opts)

@@ -50,7 +50,9 @@ so removing the plugin removes them with it.
 ## Settings
 
 Folders are picked in the panel: **Folders → + Add** opens a folder picker, and
-the × on a chip takes that folder out again. The list is written to the bar
+the × on a chip takes that folder out again. Rows are hidden the same way — hover a
+row and press **Hide** — which is the `hiddenIds` below, so nothing here needs a
+terminal any more. The list is written to the bar
 layout entry, so it lives with the widget and survives a reinstall. A folder
 that is already listed (with or without a trailing slash) is not added twice.
 
@@ -67,26 +69,71 @@ omarchy bar set io.github.alexwest1981.gameshelf hiddenIds "steam:892970"       
 |---|---|---|
 | `sources` | `steam,shortcuts,lutris,heroic,desktop,folders` | Which launchers to scan, comma separated. |
 | `folders` | `~/Downloads,~/Games` | Folders searched (three levels down) when `folders` is on. |
-| `hiddenIds` | *(empty)* | Ids to hide. Ids are shown in the panel: `steam:892970`, `shortcut:123456`, `heroic:<app_name>`, `desktop:<entry>`, `file:/path/to/game`. |
+| `hiddenIds` | *(empty)* | Ids to hide. Hover a row in the panel to see its id: `steam:892970`, `shortcut:123456`, `heroic:<app_name>`, `desktop:<entry>`, `file:/path/to/game`. An id that matches nothing is reported in the panel — a typo looked exactly like a setting that worked. |
 
 The panel groups the list by where each game came from, so `sources` is also the
-grouping: turn a launcher off and its section disappears.
+grouping: turn a launcher off and its section disappears. The bar icon counts what
+you can actually start, and its tooltip says what the number is made of —
+`GameShelf — 105 games (2 Steam · 94 Folders · …)` — because "100 games" never
+told you whether they were folders or Steam. It ends with the time the list has been
+played in total (`· 4h 20m played`) once the watcher has a record worth summing.
+
+A second open is instant: the folder walk is remembered in
+`~/.local/share/gameshelf/walk.json` and only repeated for a folder whose own
+mtime (or one of its children's) moved. Measured: 12.9 s the first time on a cold
+disk, 0.18 s after that.
 
 With every source on the list is longer than the panel, so there is a filter
 field under the header: type part of a name, a detail or a source and the
 sections narrow to the matches (Escape empties the field, a second Escape closes
-the panel).
+the panel). Every space-separated word has to match, and two prefixes do the
+things plain words cannot: `-word` hides what it names, `src:steam` keeps one
+source and `size:>5gb` / `size:<500mb` keep what is big or small — `src:folders -tidy`
+is the folder games that are not another tidy-up sim, and `size:>5gb` is what is
+eating the disk. The keyboard stays in the filter: ↑/↓ picks a row and Enter presses
+the row's own button — it starts a game, and unpacks, installs or offers to remove
+the download on a row whose only button is that. With a single match Enter takes
+that one. In the remove dialog Enter sends the archive to the trash, `Del` deletes
+it for good, Escape cancels.
+
+The second line of a row is drawn at body size in 70 % of the foreground rather than
+at the theme's muted token: muted is `#414868` on this theme, 1.91:1 on the panel — under
+half of the 4.5:1 body text needs — while 70 % of the foreground is 4.64:1. Hierarchy
+comes from colour, not from two pixels. A game's size is its own right-aligned column
+instead of the tail of an elided path, so the number you scan for is always there.
+
+`Ctrl+↑`/`Ctrl+↓` jump section by section, `Ctrl+←` folds the section the cursor is
+in, `Ctrl+→` opens everything folded, and `Ctrl+Shift+←` folds every section that has
+rows — the fastest way to the top of a hundred rows. `Ctrl+Shift+→` opens them all
+again. (Shift alone still selects text in the field.) A bare ← / → still moves the text caret, which is what the field is for. When
+a section's own header has scrolled away, a strip under the filter names the
+section you are inside (with its icon and count) so you always know where you are;
+clicking that strip folds the section.
+
+A row shows a **Hide** that remembers the row in `hiddenIds`, and a
+**Folder** that opens the game's own folder — saves, mods and logs live in there, and
+the panel already names the path. A row with no picture shows its initial on a quiet
+square rather than nothing, so every row starts on the same edge. Both keep their slot
+in the row when the pointer is elsewhere and fade in on hover, so the name does not
+re-elide under the cursor, and the keys do the same work without a mouse: `Ctrl+H`
+hides, `Ctrl+O` opens the folder, `Ctrl+E` edits the arguments. Reopening the panel
+comes back to where the list was.
+
+The top section, **Recent**, repeats the ten games you played last, newest first.
+It is started from the panel and not from Steam's own record, so the folder games
+are in it too; a row carries how long the game's window was up (`played 1h 15m`)
+once that is a minute or more, and the bar count does not count the repeat twice.
 
 ## What it finds
 
 | Source | Where it reads | How it starts |
 |---|---|---|
 | **Steam** | `appmanifest_*.acf` in every library listed in `libraryfolders.vdf` — other drives included — minus Proton and the Steam Linux Runtimes, which are not games | `steam://rungameid/<appid>` |
-| **Steam shortcuts** | `userdata/<id>/config/shortcuts.vdf`: the non-Steam games you added to Steam by hand | `steam://rungameid/<shortcut appid>`, so Steam's own Proton setup runs them |
+| **Steam shortcuts** | `userdata/<id>/config/shortcuts.vdf`: the non-Steam games you added to Steam by hand | the shortcut's own executable through `bin/game-wine.sh`, under the Proton build Steam picked for that shortcut (`CompatToolMapping` in `config.vdf`) — Steam's `steam://rungameid/` will not start these ids, measured below |
 | **Lutris** | `~/.config/lutris/games/*.yml` | `lutris:rungame/<slug>` |
 | **Heroic** | side-loaded apps, Epic (`legendary`) and GOG libraries under `~/.config/heroic/` | the game's own executable, otherwise `heroic://launch/<runner>/<app_name>` |
 | **Desktop** | `.desktop` entries with `Categories=Game` in `~/.local/share/applications`, `/usr/share/applications` and the Flatpak exports. Entries that are a front end for another library (Steam, Lutris, Heroic, Moonlight, Bottles, itch, RetroArch, Prism) are left to the source that owns their games | `gio launch <entry>` |
-| **Folders** | one starter per folder: the native starter if there is one, then an AppImage, then a bare `.exe` through Wine; helper scripts and crash handlers are skipped, and a folder whose only starter is an installer becomes an **Install** row | the executable itself — a script that lost its exec bit in the unpack goes through `bash` — and an `.exe` through `bin/game-wine.sh` |
+| **Folders** | one starter per folder: the native starter if there is one, then an AppImage, then a bare `.exe` through Wine; helper scripts, checksum files (`.md5`, `.sfv`, `.sha*`) and the repack's own checksum tools (`QuickSFV.EXE`, `md5sum.exe`) and crash handlers are skipped, and a folder whose only starter is an installer becomes an **Install** row | the executable itself — a script that lost its exec bit in the unpack goes through `bash` — and an `.exe` through `bin/game-wine.sh` |
 | **Archives** | `.rar`, `.zip` and `.7z` in a folder you scan, when the archive holds a starter, minus archives that already have an unpacked folder beside them | **Unpack** to `~/Games` (the game row appears when it is done) |
 | **Installers** | a folder whose only starter is `setup.exe` / `Install.exe` — FitGirl, KaOs, Vanya repacks, a GOG setup | **Install <game>** through Proton, then **Launch** |
 
@@ -99,18 +146,92 @@ uninstall. Point `GAMESHELF_WINE_DIR` somewhere else to move them.
 
 A bare `.exe` row — a repack you already unpacked by hand — starts through system
 Wine. Anything GameShelf itself produced (an unpacked archive, an installed game)
-starts through the Proton build Steam has installed, and falls back to system Wine
-when there is none. A `winetricks` tweak (`bin/game-wine.sh --setup`) follows the
-same split: bare Wine for a bare-Wine prefix, Proton's own wine for a Proton one.
-A game with anti-cheat still belongs in Steam — add it there as a non-Steam game,
-which is what the `Steam shortcuts` source above is for.
+starts through the newest numbered Proton build Steam has installed
+(`Proton 10.0` before `Proton 9.0`, and a numbered build before
+`Proton - Experimental`, which tracks Steam's daily changes), and falls back to
+system Wine when there is none. `GAMESHELF_PROTON` overrides the pick. A
+`winetricks` tweak (`bin/game-wine.sh --setup`) follows the same split: bare Wine
+for a bare-Wine prefix, Proton's own wine for a Proton one. A game with anti-cheat
+still belongs in Steam — add it there as a non-Steam game, which is what the
+`Steam shortcuts` source above is for.
 
 Steam, Lutris and Heroic each register a URI handler on a normal install, so
 everything GameShelf does not own is started through `xdg-open`. One code path,
-no per-launcher quoting, and no guessed command-line arguments.
+no per-launcher quoting, and no guessed command-line arguments. That handler is
+watched for ~700 ms: if it exits non-zero (no owner for `steam://`, a broken
+`gio`) the panel stays open and says so instead of vanishing and leaving you to
+wonder. A game's own process is detached unwatched — it outlives the panel.
+
+One source does not go through Steam, on purpose. `steam://rungameid/<id>` answers
+`steamid.cpp: Unknown GameID type` for a Non-Steam shortcut's appid on the current
+build — measured four ways (`rungameid` with the unsigned id, with the signed one,
+`steam://run/<id>` and `steam -applaunch <id>`, where the last two resolve to an
+unrelated store app) — so a shortcut row starts the shortcut's own executable,
+which is what the September log shows Steam doing anyway (`Proton - Experimental`
+under `SteamLinuxRuntime_4`). The cost is Steam's overlay and playtime for those
+launches; the game itself runs.
+
+A shortcut outlives the file it points at: the drive is unmounted, or a download
+was unpacked somewhere else. Those are not listed at all — a row whose button
+cannot start anything is worse than a missing row — and the panel says
+`8 shortcuts point at files that are gone: … — fix them in Steam`.
 
 The list is built when the panel opens, so a new install shows up without a
 restart. Launching happens detached — the game keeps running if the panel closes.
+
+**Which engine, per game.** A row that starts a Windows `.exe` carries a small
+button showing what will start it: `Wine`, `Proton`, or `Steam` — a shortcut whose
+engine Steam has picked for it. Clicking walks Auto → Proton → Wine and back.
+`Auto` is the row's own default (Wine for a bare `.exe` from a folder, Proton for
+anything GameShelf unpacked or installed), and for a Steam shortcut it is Steam's
+answer, read from `CompatToolMapping` in Steam's `config.vdf` — measured: all
+eight shortcuts on this machine are mapped to `proton_experimental`. Nothing is
+mapped, and a Windows shortcut falls back to the newest Proton build.
+
+The choice is one line in `~/.local/share/gameshelf/engines.json`, so it is also
+one command away — useful over ssh, or when a game dies before the panel does:
+
+```
+python3 scan-games.py --engine 'steam:4020967232' wine     # or proton, auto
+```
+
+Per game rather than one global switch, because a title that only works the other
+way round is a per-game thing, and a global switch plus a list of exceptions is
+that same data with more UI on top.
+
+**Launch arguments, per game.** A row that starts a real command line carries a
+hover-only **Args** — `-windowed`, `-dx11`, whatever the game's own flags are — and
+the words are appended to the end of that row's argv, split the way a shell
+would split them. They live in `~/.local/share/gameshelf/args.json`:
+
+```
+python3 scan-games.py --args '{"id": "file:/home/me/Games/Foo/foo.exe", "args": "-windowed"}'
+```
+
+A launcher row (`steam://`, `xdg-open`, `gtk-launch`, Lutris) takes none of ours:
+Steam and the desktop entry own that command line, and arguments appended to a URL
+are arguments to nothing. An unbalanced quote is refused rather than half-written.
+
+**Cards, if you would rather look than read.** The header's **Cards** button turns the
+list into a grid: the game's own picture at 88 px with the title under it, seven to a
+row at the default width. It is one flat run in section order — folding is a list
+idea, so a folded section is still browsable here — and the arrow keys move a card at
+a time (up/down a row, left/right one card). The choice is the `view` setting, so it
+is the same on the next open. A game with no picture shows its initial at card size.
+
+**One section at a time.** A section header is the fold control: click `Steam` and
+its rows go away, its count stays, and the caret turns to `▸`. Each header carries
+its source's own mark from the icon theme (`steam`, `heroic`, `applications-games`,
+`folder`) — a theme without it draws nothing rather than a placeholder. The fold is
+written to `~/.local/share/gameshelf/collapsed.json` as it happens, so it is the
+same on the next open:
+
+```sh
+python3 scan-games.py --collapse "steam,heroic"   # "" folds nothing
+```
+
+Typing a filter overrides the folds: a search is a request to see its hits, so it
+opens every section without forgetting which ones were folded.
 
 ## Downloads that are not games yet
 
@@ -122,11 +243,14 @@ its own button instead of something you unpack by hand first:
 | `Some.Game.rar` / `.zip` / `.7z` with a game inside | **Unpack** | unpacks into `~/Games/Some.Game` (`~/Games` is created if missing) |
 | `setup.exe` / `Install.exe` — FitGirl, KaOs, Vanya, a GOG setup | **Install Some Game** | runs the installer once, through Proton, in a prefix of its own |
 
-While the work runs the row says `Unpacking…` or `Installing…` and its button is
-greyed out. When it finishes the same row grows a working **Launch**, and its own
-button becomes **Remove archive** — which asks once whether the download should go
-to the trash (recoverable) or be deleted for good. The unpacked game is never
-touched by either answer.
+While the work runs the row says `Unpacking… 4m 12s` or `Installing… 1m 03s` —
+the time is the part that tells a slow extraction from a dead one — and its
+button is greyed out. When it finishes the same row grows a working **Launch**,
+and its own button becomes **Remove archive** — which asks once whether the
+download should go to the trash (recoverable) or be deleted for good. The
+unpacked game is never touched by either answer; deleting the game itself is the
+separate **Remove game** button, which asks the same question about
+`~/Games/Some.Game`.
 
 - **Where it lands.** Unpacking goes to `~/Games` (`GAMESHELF_GAMES_DIR` moves it),
   which is in the default folder list, so the game keeps showing up after the row
@@ -153,7 +277,33 @@ touched by either answer.
   panel runs `scan-games.py --classify` once in the background and rescans. Answers
   are cached by size and mtime in `~/.local/share/gameshelf/archives.json`.
 - **An unpacked twin wins.** If `Some.Game/` already sits beside `Some.Game.rar`,
-  the folder row is the game and the archive is not offered again.
+  the folder row is the game and the archive is not offered again — and the same
+  holds when the archive was moved somewhere else, which is what a `~/Downloads`
+  clean-up does (measured: two games showed an Unpack button while their own
+  folders were playable).
+- **One row per title.** Two copies of a download, or a repack plus its unpacked
+  folder, are one game, not two: the playable row keeps the slot and the other
+  row's button moves onto it — named by its folder when both would say the same
+  thing (`Install Teardown · Teardown.v20260901.REPACK-KaOs`). Measured: 111 rows
+  became 105, and the six that went were five repeats and one duplicate copy.
+- **Only inside the games dir.** `Remove game` refuses any folder outside
+  `~/Games` — the button exists because GameShelf put the folder there.
+- **A launch that opens nothing says so.** The panel closes either way, so
+  `bin/game-watch.sh` starts first: it reads the window list before the game, again
+  after 60 s, and only when nothing new is there does it say *`<game>` has no window
+  after 60s — it may have failed to start*. Silence is the normal answer, and it
+  never delays the launch. Known limit: Steam opening its own library window counts
+  as the game coming up.
+- **What it remembers.** The same watcher writes `~/.local/share/gameshelf/launched.json`:
+  the start as soon as a window is up, and the played time when that window's class
+  is gone (checked every 30 s, so a window whose title changes is still the same
+  game). That file is the whole of Recent — nothing else is logged, and the time is
+  measured from the window rather than remembered.
+- **What it takes on disk.** Each folder game's row ends with its size (`42 GB`),
+  measured by a `du` that runs behind the list (`--sizes`) and is remembered per
+  folder in `sizes.json`, keyed by the folder's mtime — a game you have not touched
+  is never measured twice. Steam's own games are not in this: Steam already says
+  what they take, and a second opinion there would only be a second number.
 - **Hiding one** works like any other id:
 
   ```bash
@@ -211,17 +361,51 @@ does not match is remembered as a miss and never asked again. Measured on this
 library: 86 lookups, 57 covers, 29 misses, 76 s, 3.0 MB — the covers belong to
 Valve's CDN and are only used to draw a private list.
 
+## Does it work on Linux?
+
+[ProtonDB](https://www.protondb.com) is the crowd's answer to that, and its
+summary per Steam app is one JSON call:
+`api/v1/reports/summaries/<appid>.json` → `tier`, `score`, `total`. A Steam row
+shows a small dot in that colour:
+
+| Dot | Tier | Means |
+|---|---|---|
+| green | platinum, gold | people run it without trouble |
+| amber | silver, bronze | it runs, with a caveat or a fix-up |
+| red | borked | people report it does not run |
+| grey | pending | reports exist, not enough of them to judge |
+| *none* | — | there is no page for this row |
+
+The verdict rides along from a cache, `~/.local/share/gameshelf/protondb.json`, so
+the panel never touches the network. The out-of-band pass asks one appid at a
+time, a week apart, and remembers "nobody has reported this" too — otherwise it
+would ask again on every open. Hover a row for the exact word and how many reports
+stand behind it.
+
+```sh
+python3 scan-games.py --compat   # what the panel runs, one appid at a time
+GAMESHELF_COMPAT=0 ...           # turn the lookup off
+```
+
+**Only a Steam appid has a page.** Games from Lutris, Heroic, a `.desktop` entry or
+a folder have none, so they get no dot — matching by name would guess, and a wrong
+"it works" is worse than no answer. On this machine that leaves 2 rows of 116; the
+dot fills in as Steam games are added. Steam's own Deck rating
+(`resolved_category`: verified / playable / unsupported) is a second, Valve-tested
+source, and Are We Anti-Cheat Yet a third for online games — neither is read here.
+
 ## Environment
 
-Four variables, all optional — the defaults are what the panel uses:
+Every variable is optional — the defaults are what the panel uses:
 
 | Variable | Default | What it moves |
 |---|---|---|
 | `GAMESHELF_GAMES_DIR` | `~/Games` | where **Unpack** puts a game |
 | `GAMESHELF_WINE_DIR` | `~/.local/share/gameshelf/wine` | the per-game Wine/Proton prefixes |
-| `GAMESHELF_PROTON` | *(first installed build)* | which Proton to run instead of `~/.local/share/Steam/steamapps/common/Proton*` |
+| `GAMESHELF_PROTON` | *(newest numbered build)* | which Proton to run instead of the newest `~/.local/share/Steam/steamapps/common/Proton <version>` |
 | `GAMESHELF_STATE_DIR` | `~/.local/share/gameshelf/tasks` | the one-file-per-task state the panel reads, and the archive cache beside it |
 | `GAMESHELF_PROTON_LOG` | *(off)* | set to `1` and Proton keeps its own log per launch under `~/.local/share/gameshelf/proton-logs` — the only thing that says anything about a game that hangs |
+| `GAMESHELF_COMPAT` | *(on)* | set to `0` and no ProtonDB lookup happens; a cached verdict still colours a row |
 
 The bar icon counts what can actually be started, so a download waiting to be
 unpacked does not inflate the number next to it.
@@ -229,13 +413,17 @@ unpacked does not inflate the number next to it.
 ## Manual scan and tests
 
 The scanner is a standalone script; the widget and the panel both just run it.
+CI runs all three selftests on every push (`.github/workflows/selftest.yml`).
 
 ```bash
 python3 scan-games.py '{"sources":["steam","heroic","folders"],"folders":["~/Downloads"]}' | python3 -m json.tool
 python3 scan-games.py --classify '{"sources":["folders"],"folders":["~/Downloads"]}'   # fill the archive cache
+python3 scan-games.py --sizes    '{"sources":["folders"]}'                                # measure what each game folder takes
 python3 scan-games.py --selftest   # builds a fixture tree: every source must find its game, and the noise must stay out
 bash bin/game-wine.sh --selftest   # prefix under the configured dir, and --in wins over it
-bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, candidate search
+bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, the game-folder guard, candidate search
+bash bin/game-watch.sh --selftest  # a game with no window is named, a working one stays quiet
+node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/folds, run against the QML text itself
 ```
 
 ## Dependencies
@@ -260,9 +448,25 @@ bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, cand
 
 ## Known limits
 
+- **Media libraries come from the Steam Linux Runtime.** A game GameShelf starts
+  runs Proton directly, without `SteamLinuxRuntime_4`, so Wine's GStreamer plugins
+  cannot find libraries the runtime provides (`libnettle.so.8`, `libvpx.so.9`,
+  `libtheoradec.so.1` — `libnettle.so*` is not in Proton's own `files/`, measured).
+  Every such launch logs those warnings; games run, but a game whose cutscenes go
+  through Wine's media stack may have no video. Launching it from Steam is the
+  workaround; running Proton through the runtime's `_v2-entry-point` is the fix
+  if it ever bites.
+- **A Steam shortcut's `LaunchOptions` are not passed on.** Starting the
+  shortcut's own executable works, but a flag the shortcut carries (`-windowed`,
+  `-dx11`) is only used when Steam itself launches it.
 - **One row per folder.** A repack shipping both `start.n.sh` and `start.e-w.sh`
   shows once, native preferred. A per-folder override is the fix if that ever
   guesses wrong.
+- **A starter directly in the folder you scan is not a row.** That folder is a
+  container — otherwise it would itself be a game called `Downloads` — so a lone
+  `.AppImage` or `.exe` dropped straight into `~/Downloads` is found once it sits
+  in a folder of its own. An archive at the top is still offered, because
+  unpacking it is what creates that folder.
 - **`.exe` rows are Wine, warts and all.** The system `wine` with its wine-mono
   and wine-gecko, no DXVK: enough for the small Unity/GameMaker repacks this
   source finds, wrong for a game that wants real Proton (add that one to Steam

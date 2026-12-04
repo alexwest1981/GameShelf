@@ -61,8 +61,18 @@ if [ "$mode" = selftest ]; then
     setup_out=$(PATH="$tmp/stub:$PATH" GAMESHELF_PROTON="$tmp/build" \
         "$0" --proton --setup --in "$tmp/pdata" "$tmp/dir/Game.exe" dotnet48 2>&1)
     [ "$setup_out" = "$tmp/pdata/pfx|" ] || ok=""
+    # A numbered build beats "Proton - Experimental": name order would pick
+    # Experimental, the one that breaks first when an old game stops starting.
+    common="$tmp/home/.local/share/Steam/steamapps/common"
+    for b in "Proton - Experimental" "Proton 9.0" "Proton 10.0"; do
+        mkdir -p "$common/$b"
+        printf '#!/bin/sh\necho "%s"\n' "$b" > "$common/$b/proton"
+        chmod +x "$common/$b/proton"
+    done
+    pick=$(HOME="$tmp/home" GAMESHELF_WINE_DIR="$tmp/wine" "$0" --proton "$tmp/dir/Game.exe" 2>&1)
+    [ "$pick" = "Proton 10.0" ] || ok=""
     if [ -n "$ok" ] && [ -d "$(dirname "$p")" ]; then
-        echo "selftest ok: $p | --in $p2 | --setup $setup_out"
+        echo "selftest ok: $p | --in $p2 | --setup $setup_out | proton $pick"
     else
         echo "selftest FAILED: prefix resolution is wrong (got '$p' / '$p2')" >&2
         rm -rf "$tmp"
@@ -77,9 +87,7 @@ exe=$(readlink -f "$1")
 shift
 dir=$(dirname "$exe")
 
-for tool in wine md5sum; do
-    command -v "$tool" >/dev/null 2>&1 || { echo "game-wine.sh: $tool is not installed" >&2; exit 1; }
-done
+command -v md5sum >/dev/null 2>&1 || { echo "game-wine.sh: md5sum is not installed" >&2; exit 1; }
 
 # A repack drops the game into a container folder; name the prefix after the
 # game, not after "game".
@@ -105,9 +113,20 @@ proton_build() {  # the build --proton would run, or nothing
         printf '%s\n' "$GAMESHELF_PROTON"
         return 0
     fi
-    # Name order puts "Proton - Experimental" before "Proton 9.0"; any
-    # installed build will do, so pin one with GAMESHELF_PROTON only if the
-    # pick is ever wrong.
+    # A numbered build wins over Experimental/Latest: those track Steam's daily
+    # changes and are the usual suspect when an older game stops starting. Name
+    # order alone would pick "Proton - Experimental" over "Proton 9.0".
+    numbered=
+    for candidate in "$HOME/.local/share/Steam/steamapps/common/Proton "[0-9]* \
+                     "$HOME/.steam/steam/steamapps/common/Proton "[0-9]*; do
+        [ -x "$candidate/proton" ] && numbered="$numbered$candidate
+"
+    done
+    if [ -n "$numbered" ]; then
+        printf '%s\n' "$numbered" | sort -V | tail -1
+        return 0
+    fi
+    # Nothing numbered: any installed build will do, Experimental first.
     for candidate in "$HOME/.local/share/Steam/steamapps/common/Proton"* \
                      "$HOME/.steam/steam/steamapps/common/Proton"*; do
         [ -x "$candidate/proton" ] && { printf '%s\n' "$candidate"; return 0; }
@@ -120,6 +139,8 @@ if [ "$mode" = prefix ]; then
     exit 0
 fi
 
+# From here a runtime is needed, but which one depends on the branch: a Proton
+# launch does not need system wine, so each fallback says what is missing itself.
 if [ "$mode" = setup ]; then
     command -v winetricks >/dev/null 2>&1 || { echo "game-wine.sh: winetricks is not installed" >&2; exit 1; }
     if [ "$proton" = 1 ]; then
@@ -144,6 +165,7 @@ if [ "$mode" = setup ]; then
         # use a bare-Wine prefix (no --proton) for that game instead.
         export WINEPREFIX="$data/pfx"
     else
+        command -v wine >/dev/null 2>&1 || { echo "game-wine.sh: wine is not installed" >&2; exit 1; }
         export WINEPREFIX=$data
         [ -d "$WINEPREFIX" ] || wineboot -i >/dev/null 2>&1 || true   # a fresh prefix first
     fi
@@ -175,4 +197,5 @@ if [ "$proton" = 1 ]; then
 fi
 
 export WINEPREFIX=$data
+command -v wine >/dev/null 2>&1 || { echo "game-wine.sh: wine is not installed" >&2; exit 1; }
 exec wine "$exe" "$@"

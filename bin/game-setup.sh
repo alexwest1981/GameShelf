@@ -32,8 +32,11 @@ write_state() {  # write_state <state> <kind> <title> [extra key=value...]
     state=$1; kind=$2; title=$3; shift 3
     mkdir -p "$STATE_DIR"
     {
-        printf 'state=%s\nkind=%s\ntitle=%s\ntask=%s\nsince=%s\n' \
-            "$state" "$kind" "$title" "$task" "$(date +%s)"
+        # `pid` lets the panel tell a long run from a killed one: a 16 GB unpack
+        # outlives any fixed timeout, and a retry offered too early unpacks a
+        # second copy into the same folder.
+        printf 'state=%s\nkind=%s\ntitle=%s\ntask=%s\nsince=%s\npid=%s\n' \
+            "$state" "$kind" "$title" "$task" "$(date +%s)" "$$"
         for line in "$@"; do printf '%s\n' "$line"; done
     } > "$state_file.tmp"
     mv "$state_file.tmp" "$state_file"
@@ -204,9 +207,18 @@ log_hint() {
 }
 
 remove() {
+    # A game folder is only ours to delete because we made it: anything else outside
+    # GAMES_DIR is refused, and --delete on a directory is rm -r, the most
+    # destructive line in this repo.
+    if [ -d "$archive" ]; then
+        case "$(realpath -- "$archive")/" in
+            "$(realpath -- "$GAMES_DIR")"/*) ;;
+            *) echo "game-setup.sh remove: refusing to delete a folder outside $GAMES_DIR: $archive" >&2; exit 2 ;;
+        esac
+    fi
     case "${1:-}" in
-        --trash)  gio trash "$archive" ;;
-        --delete) rm -f -- "$archive" ;;
+        --trash)  gio trash -- "$archive" ;;
+        --delete) if [ -d "$archive" ]; then rm -rf -- "$archive"; else rm -f -- "$archive"; fi ;;
         *) echo "game-setup.sh remove: say --trash or --delete" >&2; exit 2 ;;
     esac
     rm -f "$state_file"
@@ -222,6 +234,15 @@ selftest() {
     GAMESHELF_QUIET=1
     XDG_DATA_HOME="$tmp/xdg"          # gio trash writes here, not in the real home
     export GAMESHELF_QUIET XDG_DATA_HOME
+
+    # A running task names the helper working on it: the panel tells a slow
+    # unpack from a killed one by that pid instead of offering a second
+    # extraction into the same folder.
+    task=$tmp/Pid.Probe.rar; state_file="$STATE_DIR/$(printf '%s' "$task" | md5sum | cut -c1-16).state"
+    write_state running unpack "Pid Probe" "dest=$tmp/Games"
+    grep -qx "pid=$$" "$state_file" || { echo "selftest FAILED: a running state has no pid"; exit 1; }
+    grep -qx 'state=running' "$state_file" || { echo "selftest FAILED: write_state lost the state"; exit 1; }
+    rm -f "$state_file"
 
     python3 - "$tmp/My.Game.zip" <<'PY'
 import sys, zipfile
@@ -255,6 +276,18 @@ PY
     remove --delete
     [ ! -e "$archive" ] || { echo "selftest FAILED: --delete left the archive"; exit 1; }
     [ ! -e "$state_file" ] || { echo "selftest FAILED: --delete left the state file"; exit 1; }
+
+    # A game folder is deleted with the same verb, but only inside GAMES_DIR: it is
+    # there because we put it there.
+    mkdir -p "$tmp/Games/Some Game/game"; : > "$tmp/Games/Some Game/game/x.exe"
+    archive="$tmp/Games/Some Game"; state_file="$STATE_DIR/none.state"
+    remove --delete
+    [ ! -e "$tmp/Games/Some Game" ] || { echo "selftest FAILED: --delete left the game folder"; exit 1; }
+    mkdir -p "$tmp/outside"
+    if ( archive="$tmp/outside"; remove --delete ) 2>/dev/null; then
+        echo "selftest FAILED: deleted a folder outside GAMES_DIR"; exit 1
+    fi
+    [ -d "$tmp/outside" ] || { echo "selftest FAILED: the refusal removed it anyway"; exit 1; }
 
     # Candidate search: only the game, not the uninstaller or Windows' own exes —
     # and not the plumbing Proton puts in every prefix (measured: a fresh prefix
@@ -333,7 +366,7 @@ PY
         FAKE_INSTALL_FAIL=1 sh "$tmp/fake/bin/game-setup.sh" install "$tmp/inst3/Setup.exe" || true
     grep -q 'installer exited 253' "$tmp/state-lies/$h2.state" \
         || { echo "selftest FAILED: a lying log became the reason"; exit 1; }
-    echo "selftest ok: unpack, state, trash, candidates, adopt, verbs, 2 reasons, /DIR, exit-code"
+    echo "selftest ok: unpack, state, trash, candidates, adopt, verbs, 2 reasons, /DIR, exit-code, game-folder, refuse-outside"
 }
 
 mode=${1:-}

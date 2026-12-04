@@ -13,42 +13,49 @@ PLUGIN_ID=io.github.alexwest1981.gameshelf
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
 
-FILES=(manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh)
+FILES=(manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh bin/game-watch.sh)
 
-echo "== installerar $PLUGIN_ID -> $DEST"
+echo "== installing $PLUGIN_ID -> $DEST"
 mkdir -p "$DEST/bin"
 for f in "${FILES[@]}"; do
-  [ -f "$SRC/$f" ] || { echo "  saknas: $f"; exit 1; }
+  [ -f "$SRC/$f" ] || { echo "  missing: $f"; exit 1; }
   install -m 0644 "$SRC/$f" "$DEST/$f"
   echo "  $f"
 done
 # The helpers are run by hand as well (the README documents the manual scan).
-chmod 0755 "$DEST/scan-games.py" "$DEST/bin/game-wine.sh" "$DEST/bin/game-setup.sh"
+chmod 0755 "$DEST/scan-games.py" "$DEST/bin/game-wine.sh" "$DEST/bin/game-setup.sh" "$DEST/bin/game-watch.sh"
 
-echo "== validerar"
+echo "== validating"
 if omarchy plugin validate "$DEST"; then
   echo "  manifest ok"
 else
-  echo "  VALIDERING MISSLYCKADES"; exit 1
+  echo "  VALIDATION FAILED"; exit 1
 fi
 
 if [ "${1:-}" != "--no-enable" ]; then
-  echo "== aktiverar i baren"
+  echo "== enabling in the bar"
   omarchy plugin enable "$PLUGIN_ID" || true
-  omarchy plugin list --json | python3 -c "
+  { omarchy plugin list --json 2>/dev/null || echo ''; } | python3 -c "
 import json, sys
 plugin = sys.argv[1]
-for p in json.load(sys.stdin):
+try:
+    plugins = json.load(sys.stdin)
+except ValueError:
+    # Right after a shell restart the list can come back empty; the plugin is
+    # already enabled, so this is a status line, not a failure.
+    print('  %s enabled (the plugin list was not readable yet)' % plugin)
+    raise SystemExit(0)
+for p in plugins:
     if p.get('id') == plugin:
         print('  %s  enabled=%s' % (p.get('id'), p.get('enabled')))
         break
 else:
-    print('  %s hittades inte i listan' % plugin)
+    print('  %s was not in the list' % plugin)
 " "$PLUGIN_ID"
 fi
 
-echo "== klart. Ändra källor/mappar med:"
+echo "== done. Change sources/folders with:"
 echo "   omarchy bar set $PLUGIN_ID folders \"~/Downloads,~/Games\""
 echo "   omarchy bar set $PLUGIN_ID sources \"steam,heroic\""
-echo "   (kör install.sh igen efter git pull)"
-echo "   (en ändrad Panel.qml slår igenom först vid: omarchy restart shell)"
+echo "   (run install.sh again after git pull)"
+echo "   (a changed Panel.qml only lands after: omarchy restart shell)"

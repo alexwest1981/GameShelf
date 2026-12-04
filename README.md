@@ -243,6 +243,12 @@ separate **Remove game** button, which asks the same question about
   became 105, and the six that went were five repeats and one duplicate copy.
 - **Only inside the games dir.** `Remove game` refuses any folder outside
   `~/Games` — the button exists because GameShelf put the folder there.
+- **A launch that opens nothing says so.** The panel closes either way, so
+  `bin/game-watch.sh` starts first: it reads the window list before the game, again
+  after 60 s, and only when nothing new is there does it say *`<game>` has no window
+  after 60s — it may have failed to start*. Silence is the normal answer, and it
+  never delays the launch. Known limit: Steam opening its own library window counts
+  as the game coming up.
 - **Hiding one** works like any other id:
 
   ```bash
@@ -360,6 +366,7 @@ python3 scan-games.py --classify '{"sources":["folders"],"folders":["~/Downloads
 python3 scan-games.py --selftest   # builds a fixture tree: every source must find its game, and the noise must stay out
 bash bin/game-wine.sh --selftest   # prefix under the configured dir, and --in wins over it
 bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, the game-folder guard, candidate search
+bash bin/game-watch.sh --selftest  # a game with no window is named, a working one stays quiet
 node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/folds, run against the QML text itself
 ```
 

@@ -1,6 +1,6 @@
 name: selftest
 
-# The project's only automated check. Three self-tests, no network in the code
+# The project's only automated check. Four self-tests, no network in the code
 # under test, no root: the fixture tree lives in a temp dir.
 on:
   push:
@@ -29,3 +29,6 @@ jobs:
 
       - name: Unpack, install state, trash/delete, candidates
         run: bash bin/game-setup.sh --selftest
+
+      - name: A launched game with no window is reported
+        run: bash bin/game-watch.sh --selftest

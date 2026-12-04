@@ -60,6 +60,9 @@ Item {
 
   readonly property string pluginId: "io.github.alexwest1981.gameshelf"
   readonly property string helper: Qt.resolvedUrl("scan-games.py").toString().replace("file://", "")
+  // Says so when a launched game never opens a window: the panel closes either way,
+  // so without this "nothing happened" is silent.
+  readonly property string watcher: Qt.resolvedUrl("bin/game-watch.sh").toString().replace("file://", "")
 
   readonly property color themeBg: Commons.Color.background
   readonly property color themeFg: Commons.Color.foreground
@@ -261,6 +264,10 @@ Item {
 
   function launch(game) {
     if (!game || !game.launch || game.launch.length === 0) return
+    // Started before the game, so its own look at the window list is the "before":
+    // a game that dies on a broken prefix, a missing runtime or the wrong engine
+    // then says so, instead of leaving a panel that closed and nothing else.
+    if (root.watcher) Quickshell.execDetached(["sh", root.watcher, "60", String(game.name)])
     // Steam/Heroic/Lutris go through a URI handler: it is short-lived, and it is
     // the path where "nothing happened" is the whole failure mode. A folder game
     // is its own process and outlives the panel, so it is detached unwatched —

@@ -13,7 +13,7 @@ PLUGIN_ID=io.github.alexwest1981.gameshelf
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
 
-FILES=(manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh)
+FILES=(manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh bin/game-watch.sh)
 
 echo "== installing $PLUGIN_ID -> $DEST"
 mkdir -p "$DEST/bin"
@@ -23,7 +23,7 @@ for f in "${FILES[@]}"; do
   echo "  $f"
 done
 # The helpers are run by hand as well (the README documents the manual scan).
-chmod 0755 "$DEST/scan-games.py" "$DEST/bin/game-wine.sh" "$DEST/bin/game-setup.sh"
+chmod 0755 "$DEST/scan-games.py" "$DEST/bin/game-wine.sh" "$DEST/bin/game-setup.sh" "$DEST/bin/game-watch.sh"
 
 echo "== validating"
 if omarchy plugin validate "$DEST"; then

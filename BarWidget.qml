@@ -30,6 +30,13 @@ BarWidget {
     }
     return n
   }
+  // Under an hour it is minutes; under a minute it is nothing worth saying.
+  function playedText(seconds) {
+    if (seconds < 60) return ""
+    if (seconds < 3600) return Math.round(seconds / 60) + "m"
+    var h = Math.floor(seconds / 3600), m = Math.round((seconds % 3600) / 60)
+    return h + "h" + (m > 0 ? " " + m + "m" : "")
+  }
   readonly property string tooltip: {
     if (scanError !== "") return "GameShelf — " + scanError
     if (gameCount === 0) return "GameShelf — no games found"
@@ -50,8 +57,16 @@ BarWidget {
       var n = names[j]
       parts.push(per[n] + " " + n.charAt(0).toUpperCase() + n.slice(1))
     }
+    // Played time, summed from the rows: a count says how much is there, not whether
+    // any of it is used.
+    var played = 0
+    for (var k = 0; k < games.length; k++) {
+      if (!games[k].dupeOf) played += Number(games[k].played || 0)
+    }
+    var spent = playedText(played)
     return "GameShelf — " + gameCount + " game" + (gameCount === 1 ? "" : "s")
       + " (" + parts.join(" · ") + ")"
+      + (spent !== "" ? " · " + spent + " played" : "")
   }
 
   // Settings arrive as strings; the helper wants a JSON object. Built at scan

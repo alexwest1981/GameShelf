@@ -24,19 +24,21 @@ Status: `[ ]` planned · `[~]` in progress · `[x]` done and tested.
 
 ## After
 
-- [ ] **4. Open the game's folder.** Saves and prefixes live in `~/Games/<game>` and
+- [x] **4. Open the game's folder.** Saves and prefixes live in `~/Games/<game>` and
       `~/.local/share/gameshelf/wine/<name>-<hash>`; the row names them, nothing
       opens them.
-- [ ] **5. Fold everything** (`Ctrl+Shift+←`). `Ctrl+→` already opens every fold;
+- [x] **5. Fold everything** (`Ctrl+Shift+←`). `Ctrl+→` already opens every fold;
       the other direction is how you start over at the top of 107 rows.
-- [ ] **6. Hide the dead shortcuts.** The one error line left (8 shortcuts pointing
-      at files that are gone) cannot be acted on from the panel today. One button
-      adds them to `hiddenIds` — Steam's own file is not touched.
-- [ ] **7. A letter tile where there is no picture.** 23 rows are blank on the left;
+- [~] **6. Hide the dead shortcuts — dropped.** The one error line left (8 shortcuts
+      pointing at files that are gone) planned as a "hide them" button. It cannot be
+      done: `hiddenIds` hides rows, and a dead shortcut makes no row, so the error
+      line is the only report. A button there would hide the one warning and leave
+      the mess.
+- [x] **7. A letter tile where there is no picture.** 23 rows are blank on the left;
       a coloured square with the first letter costs no network and no theme key.
-- [ ] **8. Played time in the bar's tooltip.** The number exists in `launched.json`
+- [x] **8. Played time in the bar's tooltip.** The number exists in `launched.json`
       and shows on rows; the tooltip still only counts.
-- [ ] **9. Remember the scroll position.** With Recent on top the list starts at the
+- [x] **9. Remember the scroll position.** With Recent on top the list starts at the
       top on every open, which is wrong once you were reading the F's.
 - [ ] **10. Launch arguments per game** (`-windowed`, `-dx11`). Steam has them,
       GameShelf does not; same per-game store as the engine choice.

@@ -49,6 +49,9 @@ Item {
   // The ids hidden from the list, as the bar has them: the panel writes this list,
   // never the scanner's file.
   property var hiddenList: []
+  // How far down the list you were when it closed, so the next open starts there.
+  property real scrollMemory: 0
+  property bool pendingRestore: false
   // The row whose Remove archive was pressed, waiting for trash-or-delete.
   property var removeTarget: null
   // What the dialog is about: the download ("archive") or the game we unpacked.
@@ -196,10 +199,15 @@ Item {
     optionsJson = JSON.stringify(opts)
     foldersList = parseList(opts.folders)
     hiddenList = opts.hidden || []
+    pendingRestore = true
     rescan()
   }
 
   function close() {
+    // Where the list was, so reopening in the F's does not put you back at the A's.
+    // Only while nothing is filtered: a filtered list's offset means nothing once
+    // the filter is gone.
+    if (filter.trim() === "") scrollMemory = listView.contentY
     opened = false
   }
 
@@ -360,11 +368,27 @@ Item {
     if (game && root.collapsed.indexOf(game.source) < 0) root.toggleSection(game.source)
   }
 
+  // Opening the folder a game lives in: saves, mods and logs are in there, and the
+  // row already names the path.
+  function openFolder(game) {
+    if (!game || !game.folder) return
+    Quickshell.execDetached(["xdg-open", String(game.folder)])
+  }
+
+  function foldAllSections() {
+    // Everything that has rows: the point is to start at the top of the list, and a
+    // fold on a section with no rows would only be a fold waiting to surprise you.
+    var keys = []
+    for (var i = 0; i < root.sectionOrder.length; i++) {
+      var key = root.sectionOrder[i]
+      if (root.sectionCount(key) > 0) keys.push(key)
+    }
+    root.setCollapsed(keys)
+  }
+
   function openAllSections() {
     if (root.collapsed.length === 0) return
-    root.collapsed = []
-    collapseProc.command = ["python3", root.helper, "--collapse", ""]
-    collapseProc.running = true
+    root.setCollapsed([])
   }
 
   // The section you are inside once its own header has scrolled out of view. Empty
@@ -417,8 +441,14 @@ Item {
     var at = next.indexOf(key)
     if (at >= 0) next.splice(at, 1)
     else next.push(key)
-    root.collapsed = next
-    collapseProc.command = ["python3", root.helper, "--collapse", next.join(",")]
+    root.setCollapsed(next)
+  }
+
+  // One writer for the fold list: every direction ends in the same file, and
+  // --collapse "" is how the scanner is told that nothing is folded.
+  function setCollapsed(list) {
+    root.collapsed = list
+    collapseProc.command = ["python3", root.helper, "--collapse", list.join(",")]
     collapseProc.running = true
   }
 
@@ -842,7 +872,7 @@ Item {
           id: filterField
           Layout.fillWidth: true
           placeholderText: "Type to filter " + root.games.length + " games"
-          onTextChanged: { root.filter = text; root.selectedIndex = -1 }
+          onTextChanged: { root.filter = text; root.selectedIndex = -1; root.pendingRestore = false }
           // Ctrl walks sections and folds them; a bare arrow still moves the caret
           // and the list, which is what the field is for.
           Keys.onUpPressed: function(event) {
@@ -854,11 +884,15 @@ Item {
             else root.moveSelection(1)
           }
           Keys.onLeftPressed: function(event) {
-            if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(false); event.accepted = true }
+            // Shift alone selects text in this field; the two modifiers together do
+            // not mean anything to a caret, so that is where fold-all lives.
+            if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)) { root.foldAllSections(); event.accepted = true }
+            else if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(false); event.accepted = true }
             else event.accepted = false
           }
           Keys.onRightPressed: function(event) {
-            if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(true); event.accepted = true }
+            if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)) { root.openAllSections(); event.accepted = true }
+            else if (event.modifiers & Qt.ControlModifier) { root.foldAtCursor(true); event.accepted = true }
             else event.accepted = false
           }
           Keys.onReturnPressed: root.launchSelected()
@@ -922,6 +956,14 @@ Item {
 
         ListView {
           id: listView
+          // The list comes back where it was: Recent put ten rows on top, and a
+          // reopen at the top of 107 rows is a scroll you already did.
+          onCountChanged: {
+            if (root.pendingRestore && count > 0) {
+              root.pendingRestore = false
+              contentY = Math.min(root.scrollMemory, Math.max(0, contentHeight - height))
+            }
+          }
           Layout.fillWidth: true
           Layout.fillHeight: true
           clip: true
@@ -1014,12 +1056,29 @@ Item {
 
                 Item {
                   id: iconSlot
-                  // A game that knows its own picture shows it; a row that does
-                  // not is unchanged, so nothing shifts for downloads.
+                  // A game that knows its own picture shows it; one that does not gets
+                  // its initial on a quiet square, so every row starts on the same
+                  // edge and 23 blank rows stop looking like missing pieces.
                   readonly property var g: delegateRoot.game
-                  visible: !!g && !!(g.iconFile || g.iconName)
+                  readonly property bool hasArt: !!g && !!(g.iconFile || g.iconName)
+                  visible: !!g
                   Layout.preferredWidth: Style.space(22)
                   Layout.preferredHeight: Style.space(22)
+                  Rectangle {
+                    anchors.fill: parent
+                    visible: !iconSlot.hasArt
+                    radius: Style.space(4)
+                    color: root.themeMuted
+                    opacity: 0.16
+                  }
+                  Text {
+                    anchors.centerIn: parent
+                    visible: !iconSlot.hasArt
+                    text: iconSlot.g ? String(iconSlot.g.name || "?").trim().charAt(0).toUpperCase() : ""
+                    color: root.themeMuted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
                   Image {
                     anchors.fill: parent
                     source: {
@@ -1128,6 +1187,16 @@ Item {
                   foreground: root.themeMuted
                   tooltipText: "Hide this row from the list"
                   onClicked: root.hide(delegateRoot.game)
+                }
+
+                // Saves, mods, logs: the folder the game lives in, opened where you
+                // can see the row that names it.
+                Button {
+                  visible: rowHover.hovered && !!delegateRoot.game && !!delegateRoot.game.folder
+                  text: "Folder"
+                  foreground: root.themeMuted
+                  tooltipText: "Open " + (delegateRoot.game ? delegateRoot.game.folder : "")
+                  onClicked: root.openFolder(delegateRoot.game)
                 }
 
                 // Which engine starts this .exe: Wine, Proton, or Steam's own

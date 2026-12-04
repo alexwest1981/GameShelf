@@ -1631,6 +1631,26 @@ def scan(opts):
             except OSError:
                 pass
     size_stale = sum(1 for d in game_dirs(games, opts) if (sizes.get(d) or {}).get("b") is None)
+    # Where the game lives, for the panel's Open folder: its own folder, or the
+    # prefix an installer made — saves sit in one of those two.
+    shared = {}
+    for g in games:
+        d = row_game_dir(g, opts)
+        if d:
+            shared.setdefault(d, set()).add(str(g.get("name")))
+    for g in games:
+        folder = row_game_dir(g, opts)
+        # A folder several games share is a container, not a game: opening it would
+        # open the pile instead of the game.
+        if len(shared.get(folder, ())) > 1:
+            folder = ""
+        argv = g.get("launch") or []
+        if not (folder and os.path.isdir(folder)) and "--in" in argv:
+            at = argv.index("--in")
+            if at + 1 < len(argv) and os.path.isdir(argv[at + 1]):
+                folder = argv[at + 1]
+        if folder and os.path.isdir(folder):
+            g["folder"] = folder
     # A Recent section on top: the same rows again, newest first, so the ten you
     # actually play are not a hundred rows down. The bar count skips them.
     recent = sorted((g for g in games if g.get("lastPlayed")),
@@ -1795,6 +1815,9 @@ def selftest():
     assert "lutris:lutris-demo" in ids, ids
     folders = [g for g in out["games"] if g["source"] == "folders"]
     assert sorted(g["name"] for g in folders) == ["Guacamelee", "OldPack", "Toys Shop Tidy Up"], folders
+    # Only a game inside the games dir has a folder to open: a download has none,
+    # and neither does a game kept outside it.
+    assert not any(g.get("folder") for g in folders), "games outside the games dir have no folder"
     assert not [g for g in folders if "md5" in g["id"].lower()], "a checksum file is not a game"
     # QuickSFV.EXE is an .exe, so the extension cannot say it: the name has to.
     assert not [g for g in folders if g["name"] == "MD5"], "the repack's checksum tool is not a game"
@@ -2129,6 +2152,7 @@ def selftest():
     key = os.path.realpath(f"{tmp}/Games/Sized Game")
     assert (sizes_cache(sized_opts).get(key) or {}).get("b", 0) >= 4096, sizes_cache(sized_opts)
     sized = [g for g in scan(sized_opts)["games"] if g["name"] == "Sized Game"]
+    assert sized[0].get("folder", "").endswith("/Games/Sized Game"), sized[0].get("folder")
     assert sized and sized[0].get("size"), sized
     assert scan(sized_opts)["sizeStale"] == 0, "measured folders are not stale"
 

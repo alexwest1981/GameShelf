@@ -75,7 +75,8 @@ The panel groups the list by where each game came from, so `sources` is also the
 grouping: turn a launcher off and its section disappears. The bar icon counts what
 you can actually start, and its tooltip says what the number is made of —
 `GameShelf — 105 games (2 Steam · 94 Folders · …)` — because "100 games" never
-told you whether they were folders or Steam.
+told you whether they were folders or Steam. It ends with the time the list has been
+played in total (`· 4h 20m played`) once the watcher has a record worth summing.
 
 A second open is instant: the folder walk is remembered in
 `~/.local/share/gameshelf/walk.json` and only repeated for a folder whose own
@@ -96,11 +97,18 @@ that one. In the remove dialog Enter sends the archive to the trash, `Del` delet
 it for good, Escape cancels.
 
 `Ctrl+↑`/`Ctrl+↓` jump section by section, `Ctrl+←` folds the section the cursor is
-in and `Ctrl+→` opens everything folded — four presses take you across a hundred
-rows. A bare ← / → still moves the text caret, which is what the field is for. When
+in, `Ctrl+→` opens everything folded, and `Ctrl+Shift+←` folds every section that has
+rows — the fastest way to the top of a hundred rows. `Ctrl+Shift+→` opens them all
+again. (Shift alone still selects text in the field.) A bare ← / → still moves the text caret, which is what the field is for. When
 a section's own header has scrolled away, a strip under the filter names the
 section you are inside (with its icon and count) so you always know where you are;
 clicking that strip folds the section.
+
+A row shows a hover-only **Hide** that remembers the row in `hiddenIds`, and a
+**Folder** that opens the game's own folder — saves, mods and logs live in there, and
+the panel already names the path. A row with no picture shows its initial on a quiet
+square rather than nothing, so every row starts on the same edge. Reopening the panel
+comes back to where the list was.
 
 The top section, **Recent**, repeats the ten games you played last, newest first.
 It is started from the panel and not from Steam's own record, so the folder games

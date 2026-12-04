@@ -31,6 +31,8 @@ const bodies = {
   moveSection: block("function moveSection(delta) {"),
   hereSection: block("function hereSection() {"),
   launchSelected: block("function launchSelected() {"),
+  foldAll: block("function foldAllSections() {"),
+  openAll: block("function openAllSections() {"),
 };
 
 const ListView = { Contain: 0 };
@@ -230,24 +232,47 @@ function barBlock(marker) {
   }
   throw new Error("unbalanced block in BarWidget.qml: " + marker);
 }
-const tooltip = new Function("games", "scanError", "gameCount",
+const playedText = new Function("seconds", barBlock("function playedText(seconds) {"));
+assert(playedText(30) === "" && playedText(600) === "10m" && playedText(7200) === "2h",
+  "played time reads as a duration: " + [playedText(30), playedText(600), playedText(7200)]);
+const tooltip = new Function("games", "scanError", "gameCount", "playedText",
   barBlock("readonly property string tooltip: {"));
-assert(tooltip([{ launch: ["a"], source: "steam" }], "", 1) === "GameShelf — 1 game (1 Steam)",
-  "one game, one source: " + tooltip([{ launch: ["a"], source: "steam" }], "", 1));
+assert(tooltip([{ launch: ["a"], source: "steam" }], "", 1, playedText) === "GameShelf — 1 game (1 Steam)",
+  "one game, one source: " + tooltip([{ launch: ["a"], source: "steam" }], "", 1, playedText));
 const mixed = [
   { launch: ["a"], source: "folders" },
   { launch: [], source: "folders" },          // a download is a row, not a game
   { launch: ["b"], source: "steam" },
 ];
-assert(tooltip(mixed, "", 2) === "GameShelf — 2 games (1 Folders · 1 Steam)",
-  "the count and its make-up agree: " + tooltip(mixed, "", 2));
-assert(tooltip([], "scan failed", 0) === "GameShelf — scan failed",
-  "a failed scan says so instead of counting: " + tooltip([], "scan failed", 0));
-assert(tooltip([], "", 0) === "GameShelf — no games found", "nothing found: " + tooltip([], "", 0));
+assert(tooltip(mixed, "", 2, playedText) === "GameShelf — 2 games (1 Folders · 1 Steam)",
+  "the count and its make-up agree: " + tooltip(mixed, "", 2, playedText));
+assert(tooltip([], "scan failed", 0, playedText) === "GameShelf — scan failed",
+  "a failed scan says so instead of counting: " + tooltip([], "scan failed", 0, playedText));
+assert(tooltip([], "", 0, playedText) === "GameShelf — no games found", "nothing found: " + tooltip([], "", 0, playedText));
 // A Recent row is the same game again: it must not be counted twice.
 const count = new Function("games", barBlock("readonly property int gameCount: {"));
 assert(count(mixed) === 2, "two launchable rows, got " + count(mixed));
 assert(count(mixed.concat([{ launch: ["b"], source: "recent", dupeOf: "steam:1" }])) === 2,
   "a recent duplicate is not a second game: " + count(mixed.concat([{ launch: ["b"], source: "recent", dupeOf: "steam:1" }])));
 
-console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip");
+// 11. Fold everything folds the sections that have rows and nothing else: writing an
+//     empty section into the file would be a fold waiting to surprise you later.
+const foldAll = new Function("root", bodies.foldAll);
+const openAll = new Function("root", bodies.openAll);
+const writes = [];
+const fakeRoot = {
+  sectionOrder: ["recent", "steam", "folders", "lutris"],
+  sectionCount: (k) => ({ recent: 1, steam: 2, folders: 3, lutris: 0 })[k],
+  collapsed: ["steam"],
+  setCollapsed: (list) => writes.push(list),
+};
+foldAll(Object.assign({}, fakeRoot));
+assert(JSON.stringify(writes[0]) === '["recent","steam","folders"]', "fold all: " + JSON.stringify(writes[0]));
+openAll(Object.assign({}, fakeRoot));
+assert(JSON.stringify(writes[1]) === "[]", "open all clears every fold: " + JSON.stringify(writes[1]));
+// Played time on the tooltip is the sum of the rows, duplicates excluded.
+assert(tooltip([{ launch: ["a"], source: "steam", played: 4500 }], "", 1, playedText)
+  === "GameShelf — 1 game (1 Steam) · 1h 15m played",
+  "played in the tooltip: " + tooltip([{ launch: ["a"], source: "steam", played: 4500 }], "", 1, playedText));
+
+console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip, fold all, played");

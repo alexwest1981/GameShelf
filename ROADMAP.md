@@ -1,11 +1,12 @@
 # Roadmap
 
-What is left, in the order it is worth doing. Each line is one change, and the
-number in front of it is what the panel is missing — not a version.
+The ten from 1.11.0 are closed: nine built and tested, one dropped with its reason.
+The next list starts here, in the same shape — one change per line, an acceptance
+line each, and the measurement that decided it.
 
-Status: `[ ]` planned · `[~]` in progress · `[x]` done and tested.
+Status: `[ ]` planned · `[~]` dropped (with the reason on the line) · `[x]` done.
 
-## Next
+## The ten
 
 - [x] **1. A download's size on its row.** 61 of 96 folder rows point at an archive
       or an installer and show nothing where the unpacked games show `684 MB`. The

@@ -581,20 +581,27 @@ def human_bytes(n):
 
 
 def row_game_dir(game, opts):
-    """The top-level folder inside the games dir a row's program lives in."""
+    """The game's own folder: the first level under the games dir that holds its
+    program. One level is a container (an archive, a shared folder), not a game."""
     root = games_dir(opts) + "/"
     for argv in (game.get("launch"), game.get("run")):
         last = (argv or [""])[-1]
         if isinstance(last, str) and last.startswith(root):
-            rel = last[len(root):].split("/")[0]
-            if rel:
-                return root + rel
+            parts = last[len(root):].split("/")
+            if len(parts) >= 2:
+                return root + parts[0]
     return ""
 
 
 def game_dirs(games, opts):
-    """The game folders worth measuring: the ones a row actually points into."""
-    return {d for d in (row_game_dir(g, opts) for g in games) if d and os.path.isdir(d)}
+    """The folders worth measuring: one row's own folder, never a container that
+    several games share — one number for many games is not a size."""
+    by_dir = {}
+    for g in games:
+        folder = row_game_dir(g, opts)
+        if folder:
+            by_dir.setdefault(folder, set()).add(str(g.get("name")))
+    return {d for d, names in by_dir.items() if len(names) == 1 and os.path.isdir(d)}
 
 
 def sizes_pass(opts):
@@ -1603,12 +1610,26 @@ def scan(opts):
     # remembered by folder mtime, so no row waits for a terabyte of du.
     sizes = sizes_cache(opts)
     for g in games:
-        folder = row_game_dir(g, opts)
-        entry = sizes.get(folder) or {}
+        entry = sizes.get(row_game_dir(g, opts)) or {}
         if entry.get("b") is None:
             continue
-        g["size"] = human_bytes(entry["b"])
-        g["detail"] = (g["detail"] + " · " if g["detail"] else "") + g["size"]
+        g["bytes"] = int(entry["b"])
+        # A download already prints the size the classifier measured; two numbers for
+        # one file is how you stop trusting both.
+        if not str(g.get("action") or "").startswith(("Unpack", "Install")):
+            g["size"] = human_bytes(g["bytes"])
+            g["detail"] = (g["detail"] + " · " if g["detail"] else "") + g["size"]
+    # A download's size is its file's, and it costs one stat: the rows that point at
+    # an archive carry the number the filter needs.
+    for g in games:
+        if g.get("bytes"):
+            continue
+        last = (g.get("run") or [""])[-1]
+        if isinstance(last, str) and os.path.isfile(last):
+            try:
+                g["bytes"] = os.stat(last).st_size
+            except OSError:
+                pass
     size_stale = sum(1 for d in game_dirs(games, opts) if (sizes.get(d) or {}).get("b") is None)
     # A Recent section on top: the same rows again, newest first, so the ten you
     # actually play are not a hundred rows down. The bar count skips them.

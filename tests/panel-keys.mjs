@@ -144,6 +144,19 @@ state.filter = "src:desktop valve";
 assert(listed().length === 0, "src:desktop keeps only desktop, so valve matches nothing");
 state.filter = "valve -two";
 assert(listed().map((g) => g.name).join(",") === "Valve One", "a hidden word drops one match: " + listed().map((g) => g.name));
+
+// 5c. size:>2gb compares the bytes the row carries, in either direction, and a row
+//     with no number matches neither — "unknown" is not "small".
+state.games[0].bytes = 6 * 1073741824;      // Bravo, 6 GB
+state.games[1].bytes = 300 * 1048576;       // Alpha, 300 MB
+state.filter = "size:>2gb";
+assert(listed().map((g) => g.name).join(",") === "Bravo", "size:>2gb: " + listed().map((g) => g.name));
+state.filter = "size:<500mb";
+assert(listed().map((g) => g.name).join(",") === "Alpha", "size:<500mb: " + listed().map((g) => g.name));
+state.filter = "size:>2gb size:<10gb";
+assert(listed().length === 1, "both bounds apply: " + listed().map((g) => g.name));
+state.filter = "size:";
+assert(listed().length === 0, "an empty size: matches nothing rather than everything");
 state.filter = "";
 
 // 6. Enter presses the row's own button on a row that has nothing to play

@@ -46,6 +46,9 @@ Item {
   property bool compatTried: false
   property int sizeStale: 0
   property bool sizeTried: false
+  // The ids hidden from the list, as the bar has them: the panel writes this list,
+  // never the scanner's file.
+  property var hiddenList: []
   // The row whose Remove archive was pressed, waiting for trash-or-delete.
   property var removeTarget: null
   // What the dialog is about: the download ("archive") or the game we unpacked.
@@ -110,6 +113,16 @@ Item {
       for (var i = 0; i < use.length; i++) {
         var tok = use[i]
         if (tok.indexOf("src:") === 0) { if (String(g.source) !== tok.slice(4)) return false }
+        else if (tok.indexOf("size:") === 0) {
+          // size:>5gb, size:<500mb: a question about the disk, answered by the
+          // number the row already carries.
+          var m = /^size:([<>])([0-9.]+)([gmk]?)b?$/.exec(tok)
+          if (!m) return false
+          var want = parseFloat(m[2]) * (({ g: 1073741824, m: 1048576, k: 1024 })[m[3]] || 1)
+          var have = Number(g.bytes || 0)
+          if (!have) return false        // a row with no number is not smaller than anything
+          if (m[1] === ">" ? !(have > want) : !(have < want)) return false
+        }
         else if (tok.charAt(0) === "-" && tok.length > 1) { if (hay.indexOf(tok.slice(1)) >= 0) return false }
         else if (hay.indexOf(tok) < 0) return false
       }
@@ -182,6 +195,7 @@ Item {
     } catch (e) { /* empty payload: defaults are fine */ }
     optionsJson = JSON.stringify(opts)
     foldersList = parseList(opts.folders)
+    hiddenList = opts.hidden || []
     rescan()
   }
 
@@ -535,6 +549,29 @@ Item {
       optionsJson = JSON.stringify(opts)
     } catch (e) { }
     rescan()
+  }
+
+  // Hiding is the bar's setting, written the way the folder list is: the shell
+  // owns it, and the widget re-reads it from shell.json.
+  function setHidden(list) {
+    hiddenList = list
+    var value = list.join(",")
+    setProc.command = ["omarchy", "bar", "set", root.pluginId, "hiddenIds", value]
+    setProc.running = true
+    try {
+      var opts = JSON.parse(root.optionsJson)
+      opts.hidden = list
+      optionsJson = JSON.stringify(opts)
+    } catch (e) { }
+    rescan()
+  }
+
+  function hide(game) {
+    // A Recent row is the same game under another section: hiding it must hide the
+    // row it repeats, and it carries the same id.
+    if (!game || !game.id) return
+    if (hiddenList.indexOf(game.id) >= 0) return
+    setHidden(hiddenList.concat([game.id]))
   }
 
   function addFolder(folder) {
@@ -1080,6 +1117,17 @@ Item {
                   bordered: true
                   tooltipText: "Delete the unpacked folder in the games dir"
                   onClicked: root.askRemoveGame(delegateRoot.game)
+                }
+
+                // Hiding is the one setting the panel could not reach before: it is
+                // reversible in the same place, and only shown while you can see
+                // which row you are hiding.
+                Button {
+                  visible: rowHover.hovered && delegateRoot.game !== null
+                  text: "Hide"
+                  foreground: root.themeMuted
+                  tooltipText: "Hide this row from the list"
+                  onClicked: root.hide(delegateRoot.game)
                 }
 
                 // Which engine starts this .exe: Wine, Proton, or Steam's own

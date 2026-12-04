@@ -50,7 +50,9 @@ so removing the plugin removes them with it.
 ## Settings
 
 Folders are picked in the panel: **Folders → + Add** opens a folder picker, and
-the × on a chip takes that folder out again. The list is written to the bar
+the × on a chip takes that folder out again. Rows are hidden the same way — hover a
+row and press **Hide** — which is the `hiddenIds` below, so nothing here needs a
+terminal any more. The list is written to the bar
 layout entry, so it lives with the widget and survives a reinstall. A folder
 that is already listed (with or without a trailing slash) is not added twice.
 
@@ -84,9 +86,10 @@ With every source on the list is longer than the panel, so there is a filter
 field under the header: type part of a name, a detail or a source and the
 sections narrow to the matches (Escape empties the field, a second Escape closes
 the panel). Every space-separated word has to match, and two prefixes do the
-things plain words cannot: `-word` hides what it names and `src:steam` keeps one
-source — `src:folders -tidy` is the folder games that are not another tidy-up
-sim. The keyboard stays in the filter: ↑/↓ picks a row and Enter presses
+things plain words cannot: `-word` hides what it names, `src:steam` keeps one
+source and `size:>5gb` / `size:<500mb` keep what is big or small — `src:folders -tidy`
+is the folder games that are not another tidy-up sim, and `size:>5gb` is what is
+eating the disk. The keyboard stays in the filter: ↑/↓ picks a row and Enter presses
 the row's own button — it starts a game, and unpacks, installs or offers to remove
 the download on a row whose only button is that. With a single match Enter takes
 that one. In the remove dialog Enter sends the archive to the trash, `Del` deletes

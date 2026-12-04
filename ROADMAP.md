@@ -1,0 +1,51 @@
+# Roadmap
+
+What is left, in the order it is worth doing. Each line is one change, and the
+number in front of it is what the panel is missing — not a version.
+
+Status: `[ ]` planned · `[~]` in progress · `[x]` done and tested.
+
+## Next
+
+- [x] **1. A download's size on its row.** 61 of 96 folder rows point at an archive
+      or an installer and show nothing where the unpacked games show `684 MB`. The
+      size is `stat()` on the file the row already names — no `du`, no cache.
+      *Done:* a download carries its bytes (the filter's number); the row keeps the
+      size the classifier measured rather than printing a second one.
+- [x] **2. `size:` in the filter.** "What is eating the disk" is a question about
+      the list, and the filter is where questions about the list already go:
+      `size:>5GB`, `size:<500MB`. Needs the row to carry bytes, which #1 gives it.
+      *Done:* `size:>5gb`, `size:<500mb`, both bounds at once; a row with no number
+      matches neither.
+- [x] **3. Hide a row from the panel.** `hiddenIds` is the one setting that still
+      needs `omarchy bar set` in a terminal; the row already shows its id on hover.
+      *Done:* a hover-only **Hide** writes `hiddenIds` through the bar; measured
+      107 rows → 106 → 107 with the same list cleared again.
+
+## After
+
+- [ ] **4. Open the game's folder.** Saves and prefixes live in `~/Games/<game>` and
+      `~/.local/share/gameshelf/wine/<name>-<hash>`; the row names them, nothing
+      opens them.
+- [ ] **5. Fold everything** (`Ctrl+Shift+←`). `Ctrl+→` already opens every fold;
+      the other direction is how you start over at the top of 107 rows.
+- [ ] **6. Hide the dead shortcuts.** The one error line left (8 shortcuts pointing
+      at files that are gone) cannot be acted on from the panel today. One button
+      adds them to `hiddenIds` — Steam's own file is not touched.
+- [ ] **7. A letter tile where there is no picture.** 23 rows are blank on the left;
+      a coloured square with the first letter costs no network and no theme key.
+- [ ] **8. Played time in the bar's tooltip.** The number exists in `launched.json`
+      and shows on rows; the tooltip still only counts.
+- [ ] **9. Remember the scroll position.** With Recent on top the list starts at the
+      top on every open, which is wrong once you were reading the F's.
+- [ ] **10. Launch arguments per game** (`-windowed`, `-dx11`). Steam has them,
+      GameShelf does not; same per-game store as the engine choice.
+
+## Where the line is
+
+- **Not doing:** removing dead shortcuts from `shortcuts.vdf` (Steam's file, needs
+  Steam closed, a broken VDF costs every shortcut), name-matching games against
+  ProtonDB for non-Steam titles (a wrong green is worse than none), micro-tuning the
+  scan (0.18 s), and a gamepad/TV mode (a different product).
+- **Known limits** are listed at the end of [README.md](README.md#known-limits); they
+  are the places where the honest answer is "this is what we can see from here".

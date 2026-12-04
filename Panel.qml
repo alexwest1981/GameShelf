@@ -46,6 +46,8 @@ Item {
   property bool compatTried: false
   // The row whose Remove archive was pressed, waiting for trash-or-delete.
   property var removeTarget: null
+  // What the dialog is about: the download ("archive") or the game we unpacked.
+  property string removeWhat: "archive"
 
   readonly property bool hasBusy: {
     for (var i = 0; i < games.length; i++) if (games[i].state === "running") return true
@@ -92,10 +94,21 @@ Item {
   // recount, or the number stays stale until the shell restarts.
   property int knownLaunchable: -1
   readonly property var visibleGames: {
-    var q = filter.trim().toLowerCase()
-    if (q === "") return games
+    // -word hides what it names, src:steam keeps one source, anything else is a
+    // substring of name/detail/source. Every token has to match.
+    var raw = String(filter).trim().toLowerCase().split(/\s+/)
+    var use = []
+    for (var t = 0; t < raw.length; t++) if (raw[t] !== "") use.push(raw[t])
+    if (use.length === 0) return games
     return games.filter(function(g) {
-      return (String(g.name) + " " + String(g.detail) + " " + String(g.source)).toLowerCase().indexOf(q) >= 0
+      var hay = (String(g.name) + " " + String(g.detail) + " " + String(g.source)).toLowerCase()
+      for (var i = 0; i < use.length; i++) {
+        var tok = use[i]
+        if (tok.indexOf("src:") === 0) { if (String(g.source) !== tok.slice(4)) return false }
+        else if (tok.charAt(0) === "-" && tok.length > 1) { if (hay.indexOf(tok.slice(1)) >= 0) return false }
+        else if (hay.indexOf(tok) < 0) return false
+      }
+      return true
     })
   }
 
@@ -424,6 +437,7 @@ Item {
   function act(game) {
     if (!game) return
     if (game.remove) {
+      root.removeWhat = "archive"
       root.removeTarget = game
       removeConfirm.visible = true
       return
@@ -435,6 +449,15 @@ Item {
     settleTimer.restart()
   }
 
+  // The game folder, not the download: the dialog is the same question about a
+  // different path, and it is the only thing in this panel that can destroy a game.
+  function askRemoveGame(game) {
+    if (!game || !game.removeGame) return
+    root.removeWhat = "game"
+    root.removeTarget = game
+    removeConfirm.visible = true
+  }
+
   function confirmRemove(mode) {
     var target = root.removeTarget
     root.removeTarget = null
@@ -442,8 +465,10 @@ Item {
     // The dialog had the keyboard; give it back, or typing after a cancel goes
     // nowhere.
     Qt.callLater(function() { filterField.forceActiveFocus() })
-    if (mode === "cancel" || !target || !target.remove) return
-    var argv = (mode === "delete") ? target.remove.delete : target.remove.trash
+    if (mode === "cancel" || !target) return
+    var spec = (root.removeWhat === "game") ? target.removeGame : target.remove
+    if (!spec) return
+    var argv = (mode === "delete") ? spec.delete : spec.trash
     if (argv && argv.length > 0) Quickshell.execDetached(argv)
     settleTimer.restart()
   }
@@ -993,6 +1018,35 @@ Item {
                   onClicked: root.act(delegateRoot.game)
                 }
 
+                // A duplicate title's loser hands over its button here, so one row
+                // can still offer both Unpack and Install.
+                Repeater {
+                  model: delegateRoot.game && delegateRoot.game.extraActions
+                    ? delegateRoot.game.extraActions : []
+                  Button {
+                    text: String(modelData.label || "")
+                    foreground: root.themeMuted
+                    bordered: true
+                    tooltipText: String(modelData.label || "")
+                    onClicked: {
+                      root.actionError = ""
+                      Quickshell.execDetached(modelData.run)
+                      settleTimer.restart()
+                    }
+                  }
+                }
+
+                // Deleting the game itself, not the download: it exists because we
+                // unpacked it, so it is ours to remove — behind the same dialog.
+                Button {
+                  visible: delegateRoot.game && !!delegateRoot.game.removeGame
+                  text: "Remove game"
+                  foreground: Commons.Color.urgent
+                  bordered: true
+                  tooltipText: "Delete the unpacked folder in the games dir"
+                  onClicked: root.askRemoveGame(delegateRoot.game)
+                }
+
                 // Which engine starts this .exe: Wine, Proton, or Steam's own
                 // choice for a shortcut. One per game — a title that only works
                 // one way is a per-game thing.
@@ -1163,7 +1217,9 @@ Item {
             }
             Text {
               Layout.fillWidth: true
-              text: "The unpacked game stays; only the download is removed. Enter takes the trash, Del deletes."
+              text: root.removeWhat === "game"
+                ? "This deletes the unpacked game folder, not the download. Enter takes the trash, Del deletes."
+                : "The unpacked game stays; only the download is removed. Enter takes the trash, Del deletes."
               color: root.themeMuted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption

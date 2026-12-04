@@ -132,6 +132,20 @@ assert(listed().length === 0, "no rows for no match");
 move(1); assert(state.selectedIndex === -1, "no selection without rows");
 enter(); assert(state.launched.length === 3, "enter does nothing without rows");
 
+// 5b. Filter syntax: -word hides what it names, src:<source> keeps one source,
+// every token has to match.
+state.filter = "-valve";
+state.selectedIndex = -1;
+assert(!listed().some((g) => g.source === "steam"), "-valve hides the steam rows: " + listed().map((g) => g.name));
+assert(listed().length === 3, "everything else stays, got " + listed().length);
+state.filter = "src:steam";
+assert(listed().map((g) => g.name).join(",") === "Valve One,Valve Two", "src:steam: " + listed().map((g) => g.name));
+state.filter = "src:desktop valve";
+assert(listed().length === 0, "src:desktop keeps only desktop, so valve matches nothing");
+state.filter = "valve -two";
+assert(listed().map((g) => g.name).join(",") === "Valve One", "a hidden word drops one match: " + listed().map((g) => g.name));
+state.filter = "";
+
 // 6. Enter presses the row's own button on a row that has nothing to play
 //    (Unpack, Install, Remove archive) instead of doing nothing.
 state.filter = "";
@@ -186,4 +200,36 @@ assert(here(0) === "", "a header on top says nothing: " + here(0));
 assert(here(1) === "steam", "a game on top names its section: " + here(1));
 assert(here(-1) === "", "an empty view names nothing: " + here(-1));
 
-console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, fold, sections");
+// 10. The bar's tooltip is the only place the widget says what its number is made
+//     of; read out of BarWidget.qml so the shipped text is what runs here.
+const barSrc = readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8");
+function barBlock(marker) {
+  const at = barSrc.indexOf(marker);
+  if (at < 0) throw new Error("marker not found in BarWidget.qml: " + marker);
+  const open = barSrc.indexOf("{", at + marker.length - 1);
+  let depth = 0;
+  for (let i = open; i < barSrc.length; i++) {
+    if (barSrc[i] === "{") depth++;
+    else if (barSrc[i] === "}") {
+      depth--;
+      if (depth === 0) return barSrc.slice(open + 1, i);
+    }
+  }
+  throw new Error("unbalanced block in BarWidget.qml: " + marker);
+}
+const tooltip = new Function("games", "scanError", "gameCount",
+  barBlock("readonly property string tooltip: {"));
+assert(tooltip([{ launch: ["a"], source: "steam" }], "", 1) === "GameShelf — 1 game (1 Steam)",
+  "one game, one source: " + tooltip([{ launch: ["a"], source: "steam" }], "", 1));
+const mixed = [
+  { launch: ["a"], source: "folders" },
+  { launch: [], source: "folders" },          // a download is a row, not a game
+  { launch: ["b"], source: "steam" },
+];
+assert(tooltip(mixed, "", 2) === "GameShelf — 2 games (1 Folders · 1 Steam)",
+  "the count and its make-up agree: " + tooltip(mixed, "", 2));
+assert(tooltip([], "scan failed", 0) === "GameShelf — scan failed",
+  "a failed scan says so instead of counting: " + tooltip([], "scan failed", 0));
+assert(tooltip([], "", 0) === "GameShelf — no games found", "nothing found: " + tooltip([], "", 0));
+
+console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip");

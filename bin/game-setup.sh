@@ -207,9 +207,18 @@ log_hint() {
 }
 
 remove() {
+    # A game folder is only ours to delete because we made it: anything else outside
+    # GAMES_DIR is refused, and --delete on a directory is rm -r, the most
+    # destructive line in this repo.
+    if [ -d "$archive" ]; then
+        case "$(realpath -- "$archive")/" in
+            "$(realpath -- "$GAMES_DIR")"/*) ;;
+            *) echo "game-setup.sh remove: refusing to delete a folder outside $GAMES_DIR: $archive" >&2; exit 2 ;;
+        esac
+    fi
     case "${1:-}" in
-        --trash)  gio trash "$archive" ;;
-        --delete) rm -f -- "$archive" ;;
+        --trash)  gio trash -- "$archive" ;;
+        --delete) if [ -d "$archive" ]; then rm -rf -- "$archive"; else rm -f -- "$archive"; fi ;;
         *) echo "game-setup.sh remove: say --trash or --delete" >&2; exit 2 ;;
     esac
     rm -f "$state_file"
@@ -267,6 +276,18 @@ PY
     remove --delete
     [ ! -e "$archive" ] || { echo "selftest FAILED: --delete left the archive"; exit 1; }
     [ ! -e "$state_file" ] || { echo "selftest FAILED: --delete left the state file"; exit 1; }
+
+    # A game folder is deleted with the same verb, but only inside GAMES_DIR: it is
+    # there because we put it there.
+    mkdir -p "$tmp/Games/Some Game/game"; : > "$tmp/Games/Some Game/game/x.exe"
+    archive="$tmp/Games/Some Game"; state_file="$STATE_DIR/none.state"
+    remove --delete
+    [ ! -e "$tmp/Games/Some Game" ] || { echo "selftest FAILED: --delete left the game folder"; exit 1; }
+    mkdir -p "$tmp/outside"
+    if ( archive="$tmp/outside"; remove --delete ) 2>/dev/null; then
+        echo "selftest FAILED: deleted a folder outside GAMES_DIR"; exit 1
+    fi
+    [ -d "$tmp/outside" ] || { echo "selftest FAILED: the refusal removed it anyway"; exit 1; }
 
     # Candidate search: only the game, not the uninstaller or Windows' own exes —
     # and not the plumbing Proton puts in every prefix (measured: a fresh prefix
@@ -345,7 +366,7 @@ PY
         FAKE_INSTALL_FAIL=1 sh "$tmp/fake/bin/game-setup.sh" install "$tmp/inst3/Setup.exe" || true
     grep -q 'installer exited 253' "$tmp/state-lies/$h2.state" \
         || { echo "selftest FAILED: a lying log became the reason"; exit 1; }
-    echo "selftest ok: unpack, state, trash, candidates, adopt, verbs, 2 reasons, /DIR, exit-code"
+    echo "selftest ok: unpack, state, trash, candidates, adopt, verbs, 2 reasons, /DIR, exit-code, game-folder, refuse-outside"
 }
 
 mode=${1:-}

@@ -31,7 +31,24 @@ BarWidget {
   readonly property string tooltip: {
     if (scanError !== "") return "GameShelf — " + scanError
     if (gameCount === 0) return "GameShelf — no games found"
+    // What the number is made of: "100 games" never said whether they were folders
+    // or Steam, and that decides where you go looking.
+    var per = {}, names = []
+    for (var i = 0; i < games.length; i++) {
+      var g = games[i]
+      if (!g.launch || g.launch.length === 0) continue
+      var s = String(g.source || "?")
+      if (!per[s]) { per[s] = 0; names.push(s) }
+      per[s]++
+    }
+    names.sort()
+    var parts = []
+    for (var j = 0; j < names.length; j++) {
+      var n = names[j]
+      parts.push(per[n] + " " + n.charAt(0).toUpperCase() + n.slice(1))
+    }
     return "GameShelf — " + gameCount + " game" + (gameCount === 1 ? "" : "s")
+      + " (" + parts.join(" · ") + ")"
   }
 
   // Settings arrive as strings; the helper wants a JSON object. Built at scan

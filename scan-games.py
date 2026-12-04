@@ -454,6 +454,144 @@ def launcher_rank(entry):
            2 if re.match(r"(?i)start", name) else 3
 
 
+def norm_title(name):
+    """A title reduced to what makes two rows the same game."""
+    return re.sub(r"[^a-z0-9]", "", str(name or "").lower())
+
+
+def games_dir(opts):
+    """Where Unpack puts a game, the one folder whose contents are ours to delete."""
+    return os.path.realpath(os.environ.get("GAMESHELF_GAMES_DIR")
+                            or os.path.join(home_of(opts), "Games"))
+
+
+def unpacked_titles(opts):
+    """The titles already sitting in the games dir, as norm_title strings."""
+    try:
+        return {norm_title(_f) for _f in os.listdir(games_dir(opts))}
+    except OSError:
+        return set()
+
+
+def walk_cache_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "walk.json")
+
+
+def walk_cache(opts):
+    try:
+        with open(walk_cache_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def dir_stamp(path):
+    """A folder's own mtime plus its children's.
+
+    A game's files changing moves at least one of them, and the top level is the
+    only level we can afford to stat when the answer must arrive in milliseconds.
+    """
+    try:
+        stamp = os.stat(path).st_mtime_ns
+        with os.scandir(path) as it:
+            for entry in it:
+                try:
+                    stamp = max(stamp, entry.stat().st_mtime_ns)
+                except OSError:
+                    pass
+        return stamp
+    except OSError:
+        return None
+
+
+def cached_walk(root, build, cache):
+    """A folder walk, keyed by the root's own mtime.
+
+    Cold, the 772 directories this walks cost 7 s; nothing in them changes between
+    two panel opens, and any write to a directory changes its mtime, so a cached
+    answer cannot outlive the folder it describes.
+    shortcut: a starter added inside an existing game folder is not seen until that
+    root changes; per-directory caching if that ever bites.
+    """
+    path = os.path.realpath(os.path.expanduser(root))
+    key = path + "|" + build.__name__
+    stamp = dir_stamp(path)
+    if stamp is None:
+        return []
+    hit = cache.get(key) or {}
+    if hit.get("m") == stamp and "w" in hit:
+        return hit["w"]
+    got = [list(item) if isinstance(item, tuple) else item for item in build(path)]
+    cache[key] = {"m": stamp, "w": got}
+    return got
+
+
+def game_removal(opts, dest):
+    """Trash-or-delete argv for a game folder, or None when the folder is not ours.
+
+    Only a folder inside the games dir can be named: it is there because we unpacked
+    it, and Remove game must not be able to point anywhere else.
+    """
+    real = os.path.realpath(str(dest or ""))
+    if not real or not os.path.isdir(real):
+        return None
+    home_dir = games_dir(opts)
+    if real == home_dir or not (real + "/").startswith(home_dir + "/"):
+        return None
+    return {"trash": [GAME_SETUP, "remove", real, "--trash"],
+            "delete": [GAME_SETUP, "remove", real, "--delete"]}
+
+
+def rank_row(game):
+    """Which of two rows for one title is worth keeping: playable, installer, archive."""
+    if game.get("launch"):
+        return 0
+    return 1 if str(game.get("action") or "").startswith("Install") else 2
+
+
+def merge_titles(games):
+    """One row per title: a second copy of a download is not a second game.
+
+    The better row takes the slot — a playable one over an installer over an archive
+    — and the row it replaced hands over its button, so nothing is lost but the
+    repetition. Two buttons with the same label are the same offer twice: the
+    second is dropped (measured: one archive copied into two folders).
+    """
+    best, order = {}, []
+    for game in games:
+        key = (game.get("source"), norm_title(game.get("name")))
+        if not key[1]:
+            order.append(game)
+            continue
+        first = best.get(key)
+        if first is None:
+            best[key] = game
+            order.append(game)
+            continue
+        win, lose = ((game, first) if (rank_row(game), len(str(game.get("detail", ""))))
+                     < (rank_row(first), len(str(first.get("detail", "")))) else (first, game))
+        label = lose.get("action")
+        if label and lose.get("run"):
+            used = [win.get("action")] + [a.get("label") for a in win.get("extraActions") or []]
+            shown = label
+            if shown in used:
+                # Two installers for one game are two offers, not two games: the
+                # second keeps its button and is named by the folder it came from,
+                # because two identical "Install X" buttons is what we just removed.
+                path = str(lose["run"][-1])
+                shown = label + " · " + os.path.basename(os.path.dirname(path))
+                if shown in used:
+                    shown += " · " + os.path.basename(path)
+            win.setdefault("extraActions", []).append({"label": shown, "run": lose["run"]})
+        if lose.get("remove") and not win.get("remove"):
+            win["remove"] = lose["remove"]
+        if lose is first:               # the newcomer won the slot
+            order[order.index(first)] = game
+            best[key] = game
+    return order
+
+
 def walk_launchers(root, depth=DEPTH):
     """Yield (rank, path) for the best starter in each folder below root.
 
@@ -913,11 +1051,13 @@ def first_game(root):
     return None
 
 
-def scan_folders(opts, hidden, known_dirs, states, cache):
+def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
     """Rows for the folders you pointed at: games that are ready, and downloads
     that are not - an archive to unpack, an installer to run."""
     games, pending = [], 0
     home = home_of(opts)
+    walk = {} if walk is None else walk
+    unpacked = unpacked_titles(opts)
     # Read once per scan, not once per row: a hundred rows must not re-parse
     # Steam's config a hundred times.
     engines, compat = engine_overrides(opts), steam_compat(opts)
@@ -927,14 +1067,18 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
         # exists, and afterwards that row owns the game it produced (so the walk
         # below does not list the same game twice) with Remove archive as its
         # button.
-        for arc in sorted(archives_below(folder)):
-            real = os.path.realpath(arc)
+        for arc in sorted(cached_walk(folder, archives_below, walk)):
+            real = os.path.realpath(str(arc))
             gid = "file:" + real
             if gid in hidden:
                 continue
             state = states.get(real) or {}
             if not state and os.path.isdir(ARCHIVE.sub("", real)):
                 continue  # unpacked by hand already: the folder row has it
+            if not state and norm_title(clean_title(os.path.basename(ARCHIVE.sub("", real)))) in unpacked:
+                # Unpacked already, with the archive moved aside (measured: the
+                # same game showed up as Unpack beside its own playable row).
+                continue
             if not state:
                 answer = cached_answer(real, cache)
                 if answer is None:
@@ -966,6 +1110,11 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
                 # only carries those once there is nothing left to unpack.
                 row["remove"] = {"trash": [GAME_SETUP, "remove", real, "--trash"],
                                  "delete": [GAME_SETUP, "remove", real, "--delete"]}
+                # The game's own folder can earn the same question: it exists
+                # because we unpacked it, and nothing else on the row can delete it.
+                rem = game_removal(opts, state.get("dest"))
+                if rem:
+                    row["removeGame"] = rem
                 if starter:
                     known_dirs.add(os.path.dirname(starter))
                     # What we unpacked runs under Proton unless the game is told
@@ -975,7 +1124,7 @@ def scan_folders(opts, hidden, known_dirs, states, cache):
                     row["detail"] = "Unpacked · " + starter.replace(home, "~")
             games.append(row)
 
-        for rank, starter in walk_launchers(folder):
+        for rank, starter in cached_walk(folder, walk_launchers, walk):
             real = os.path.realpath(starter)
             gid = "file:" + real
             if gid in hidden:
@@ -1328,11 +1477,22 @@ def scan(opts):
     if "folders" in sources:
         try:
             _, cache = archive_cache(opts)
+            walk = walk_cache(opts)
             found, pending_archives = scan_folders(opts, hidden, used_exe,
-                                                   read_states(state_dir(opts)), cache)
+                                                   read_states(state_dir(opts)), cache, walk)
             games += found
+            # Written only when a walk actually changed: a second scan of the same
+            # folders must not touch the disk.
+            if walk != walk_cache(opts):
+                os.makedirs(os.path.dirname(walk_cache_path(opts)), exist_ok=True)
+                with open(walk_cache_path(opts) + ".tmp", "w") as f:
+                    json.dump(walk, f, sort_keys=True)
+                os.replace(walk_cache_path(opts) + ".tmp", walk_cache_path(opts))
         except Exception as e:
             errors.append(f"folders: {e}")
+
+    # One row per title, after every source has had its say.
+    games = merge_titles(games)
 
     for g in games:
         g.setdefault("detail", "")
@@ -1572,6 +1732,11 @@ def selftest():
     os.makedirs(f"{tmp}/Games/Ball.Game/game")
     open(f"{tmp}/Games/Ball.Game/game/Ball.exe", "w").write("MZ")
     state_of(f"{dl}/Ball.Game.zip", "state=ready", "kind=unpack", f"dest={tmp}/Games/Ball.Game")
+    # An archive kept in another folder while the game it holds is already unpacked:
+    # the download is not a second offer, and its row would say Unpack forever.
+    os.makedirs(f"{tmp}/Games/Shelf.Game/game")
+    open(f"{tmp}/Games/Shelf.Game/game/Shelf.exe", "w").write("MZ")
+    zip_of(f"{dl}/Shelf.Game.zip", ["Shelf.Game/game/Shelf.exe"])
     # Being unpacked right now.
     open(f"{dl}/Town.to.City.rar", "w").write("Rar!")
     state_of(f"{dl}/Town.to.City.rar", "state=running", "kind=unpack", f"dest={tmp}/Games")
@@ -1641,6 +1806,10 @@ def selftest():
     town = ids3["file:" + os.path.realpath(f"{dl}/Town.to.City.rar")]
     assert town["state"] == "running" and town["status"] == "Unpacking…", town
     assert town["launch"] == [] and town["action"] == "Unpack", town
+    # Remove game names the folder we unpacked into, never the download.
+    assert ball["removeGame"]["trash"][-2:] == [os.path.realpath(f"{tmp}/Games/Ball.Game"), "--trash"], ball
+    assert "file:" + os.path.realpath(f"{dl}/Shelf.Game.zip") not in ids3, \
+        "an archive whose game is already unpacked is not a row"
     fit = ids3["file:" + os.path.realpath(f"{dl}/Teardown [FitGirl Repack]/Setup.exe")]
     assert fit["action"] == "Install Teardown" and fit["name"] == "Teardown", fit
     broken = ids3["file:" + os.path.realpath(f"{dl}/Broken.Game/setup.exe")]
@@ -1753,6 +1922,55 @@ def selftest():
         "a task with no pid falls back to the age rule: old means stale"
     assert not is_stale({"state": "running", "since": time.time()}), \
         "a task that just started is not stale"
+    # Two rows for one title are one game: the playable one keeps the slot and the
+    # other hands over its button, named by its folder where the labels collide.
+    merged = merge_titles([
+        {"source": "folders", "name": "Teardown", "action": "Install Teardown",
+         "run": ["/x/repack-a/Setup.exe"]},
+        {"source": "folders", "name": "Teardown", "action": "Install Teardown",
+         "run": ["/x/repack-b/Install.exe"]},
+        {"source": "folders", "name": "Reshine", "action": "Install Reshine",
+         "run": ["/x/Reshine/Setup.exe"]},
+        {"source": "folders", "name": "Reshine", "action": "Unpack",
+         "run": ["/x/Reshine.rar"]},
+        {"source": "folders", "name": "Playable", "launch": ["wine", "g.exe"]},
+        {"source": "folders", "name": "Playable", "action": "Unpack", "run": ["/x/p.rar"]},
+        {"source": "steam", "name": "Teardown", "launch": ["steam", "-applaunch", "1"]},
+    ])
+    assert len(merged) == 4, [g["name"] for g in merged]
+    folder_rows = [g for g in merged if g["source"] == "folders"]
+    td = [g for g in folder_rows if g["name"] == "Teardown"][0]
+    assert td["action"] == "Install Teardown", td
+    assert td["extraActions"][0]["label"] == "Install Teardown · repack-b", td["extraActions"]
+    rs = [g for g in folder_rows if g["name"] == "Reshine"][0]
+    assert rs["extraActions"][0]["label"] == "Unpack", rs   # a different verb needs no folder
+    pl = [g for g in folder_rows if g["name"] == "Playable"][0]
+    assert pl.get("launch") and pl["extraActions"][0]["label"] == "Unpack", pl
+    # The same title in two sources is two games: Steam's copy and the folder's.
+    assert len([g for g in merged if g["name"] == "Teardown"]) == 2, merged
+
+    # A folder walk answers from the cache until the folder itself changes: content
+    # in a file does not move a directory's mtime, adding or removing one does.
+    walked = os.path.join(tmp, "walked")
+    os.makedirs(os.path.join(walked, "Some Game"))
+    exe = os.path.join(walked, "Some Game", "game.exe")
+    open(exe, "w").write("")
+    walk_c = {}
+    first_walk = cached_walk(walked, walk_launchers, walk_c)
+    assert first_walk, first_walk
+    open(exe, "w").write("xx")
+    assert cached_walk(walked, walk_launchers, walk_c) == first_walk, "cache hit"
+    os.remove(exe)
+    assert cached_walk(walked, walk_launchers, walk_c) == [], "rewalked"
+
+    # A game folder is only removable inside the games dir, never the dir itself.
+    os.makedirs(os.path.join(tmp, "Games", "Ours", "game"))
+    os.makedirs(os.path.join(tmp, "elsewhere"))
+    assert game_removal({"home": tmp}, os.path.join(tmp, "Games", "Ours")), "ours is removable"
+    assert not game_removal({"home": tmp}, os.path.join(tmp, "elsewhere")), "outside is not ours"
+    assert not game_removal({"home": tmp}, os.path.join(tmp, "Games")), "the dir itself is not a game"
+    assert not game_removal({"home": tmp}, ""), "nothing names nothing"
+
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 
 

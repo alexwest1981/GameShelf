@@ -70,12 +70,23 @@ omarchy bar set io.github.alexwest1981.gameshelf hiddenIds "steam:892970"       
 | `hiddenIds` | *(empty)* | Ids to hide. Hover a row in the panel to see its id: `steam:892970`, `shortcut:123456`, `heroic:<app_name>`, `desktop:<entry>`, `file:/path/to/game`. An id that matches nothing is reported in the panel — a typo looked exactly like a setting that worked. |
 
 The panel groups the list by where each game came from, so `sources` is also the
-grouping: turn a launcher off and its section disappears.
+grouping: turn a launcher off and its section disappears. The bar icon counts what
+you can actually start, and its tooltip says what the number is made of —
+`GameShelf — 105 games (2 Steam · 94 Folders · …)` — because "100 games" never
+told you whether they were folders or Steam.
+
+A second open is instant: the folder walk is remembered in
+`~/.local/share/gameshelf/walk.json` and only repeated for a folder whose own
+mtime (or one of its children's) moved. Measured: 12.9 s the first time on a cold
+disk, 0.18 s after that.
 
 With every source on the list is longer than the panel, so there is a filter
 field under the header: type part of a name, a detail or a source and the
 sections narrow to the matches (Escape empties the field, a second Escape closes
-the panel). The keyboard stays in the filter: ↑/↓ picks a row and Enter presses
+the panel). Every space-separated word has to match, and two prefixes do the
+things plain words cannot: `-word` hides what it names and `src:steam` keeps one
+source — `src:folders -tidy` is the folder games that are not another tidy-up
+sim. The keyboard stays in the filter: ↑/↓ picks a row and Enter presses
 the row's own button — it starts a game, and unpacks, installs or offers to remove
 the download on a row whose only button is that. With a single match Enter takes
 that one. In the remove dialog Enter sends the archive to the trash, `Del` deletes
@@ -192,7 +203,9 @@ the time is the part that tells a slow extraction from a dead one — and its
 button is greyed out. When it finishes the same row grows a working **Launch**,
 and its own button becomes **Remove archive** — which asks once whether the
 download should go to the trash (recoverable) or be deleted for good. The
-unpacked game is never touched by either answer.
+unpacked game is never touched by either answer; deleting the game itself is the
+separate **Remove game** button, which asks the same question about
+`~/Games/Some.Game`.
 
 - **Where it lands.** Unpacking goes to `~/Games` (`GAMESHELF_GAMES_DIR` moves it),
   which is in the default folder list, so the game keeps showing up after the row
@@ -219,7 +232,17 @@ unpacked game is never touched by either answer.
   panel runs `scan-games.py --classify` once in the background and rescans. Answers
   are cached by size and mtime in `~/.local/share/gameshelf/archives.json`.
 - **An unpacked twin wins.** If `Some.Game/` already sits beside `Some.Game.rar`,
-  the folder row is the game and the archive is not offered again.
+  the folder row is the game and the archive is not offered again — and the same
+  holds when the archive was moved somewhere else, which is what a `~/Downloads`
+  clean-up does (measured: two games showed an Unpack button while their own
+  folders were playable).
+- **One row per title.** Two copies of a download, or a repack plus its unpacked
+  folder, are one game, not two: the playable row keeps the slot and the other
+  row's button moves onto it — named by its folder when both would say the same
+  thing (`Install Teardown · Teardown.v20260901.REPACK-KaOs`). Measured: 111 rows
+  became 105, and the six that went were five repeats and one duplicate copy.
+- **Only inside the games dir.** `Remove game` refuses any folder outside
+  `~/Games` — the button exists because GameShelf put the folder there.
 - **Hiding one** works like any other id:
 
   ```bash
@@ -336,8 +359,8 @@ python3 scan-games.py '{"sources":["steam","heroic","folders"],"folders":["~/Dow
 python3 scan-games.py --classify '{"sources":["folders"],"folders":["~/Downloads"]}'   # fill the archive cache
 python3 scan-games.py --selftest   # builds a fixture tree: every source must find its game, and the noise must stay out
 bash bin/game-wine.sh --selftest   # prefix under the configured dir, and --in wins over it
-bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, candidate search
-node tests/panel-keys.mjs          # the panel's arrow keys/Enter/folds, run against the QML text itself
+bash bin/game-setup.sh --selftest  # unpack, state file, --trash, --delete, the game-folder guard, candidate search
+node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/folds, run against the QML text itself
 ```
 
 ## Dependencies

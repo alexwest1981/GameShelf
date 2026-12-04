@@ -78,9 +78,9 @@ Item {
     return families[0] || "sans-serif"
   }
 
-  readonly property var sectionOrder: ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"]
+  readonly property var sectionOrder: ["recent", "steam", "shortcuts", "lutris", "heroic", "desktop", "folders"]
   readonly property var sectionLabels: ({
-    steam: "Steam", shortcuts: "Steam shortcuts", lutris: "Lutris",
+    recent: "Recent", steam: "Steam", shortcuts: "Steam shortcuts", lutris: "Lutris",
     heroic: "Heroic", desktop: "Desktop", folders: "Folders"
   })
 
@@ -193,6 +193,7 @@ Item {
   function recountBar() {
     var n = 0
     for (var i = 0; i < root.games.length; i++) {
+      if (root.games[i].dupeOf) continue      // a Recent row is the same game again
       if (root.games[i].launch && root.games[i].launch.length > 0) n++
     }
     if (root.knownLaunchable >= 0 && n !== root.knownLaunchable) root.broadcastRescan()
@@ -267,7 +268,8 @@ Item {
     // Started before the game, so its own look at the window list is the "before":
     // a game that dies on a broken prefix, a missing runtime or the wrong engine
     // then says so, instead of leaving a panel that closed and nothing else.
-    if (root.watcher) Quickshell.execDetached(["sh", root.watcher, "60", String(game.name)])
+    if (root.watcher)
+      Quickshell.execDetached(["sh", root.watcher, "60", String(game.name), String(game.id || "")])
     // Steam/Heroic/Lutris go through a URI handler: it is short-lived, and it is
     // the path where "nothing happened" is the whole failure mode. A folder game
     // is its own process and outlives the panel, so it is detached unwatched —
@@ -399,7 +401,8 @@ Item {
   // Each source's own mark. An icon theme without it draws nothing; the presence
   // of the file is what decides, not the key.
   function sourceIcon(key) {
-    var names = { steam: "steam", shortcuts: "steam", lutris: "lutris",
+    var names = { recent: "document-open-recent", steam: "steam", shortcuts: "steam",
+                  lutris: "lutris",
                   heroic: "heroic", desktop: "applications-games", folders: "folder" }
     return names[key] ? Quickshell.iconPath(names[key], true) : ""
   }

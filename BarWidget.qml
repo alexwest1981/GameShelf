@@ -24,6 +24,8 @@ BarWidget {
   readonly property int gameCount: {
     var n = 0
     for (var i = 0; i < games.length; i++) {
+      // A Recent row is the same game again: counting it twice makes the icon lie.
+      if (games[i].dupeOf) continue
       if (games[i].launch && games[i].launch.length > 0) n++
     }
     return n
@@ -36,6 +38,7 @@ BarWidget {
     var per = {}, names = []
     for (var i = 0; i < games.length; i++) {
       var g = games[i]
+      if (g.dupeOf) continue            // a Recent row is the same game again
       if (!g.launch || g.launch.length === 0) continue
       var s = String(g.source || "?")
       if (!per[s]) { per[s] = 0; names.push(s) }

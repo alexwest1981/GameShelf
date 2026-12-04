@@ -231,5 +231,10 @@ assert(tooltip(mixed, "", 2) === "GameShelf — 2 games (1 Folders · 1 Steam)",
 assert(tooltip([], "scan failed", 0) === "GameShelf — scan failed",
   "a failed scan says so instead of counting: " + tooltip([], "scan failed", 0));
 assert(tooltip([], "", 0) === "GameShelf — no games found", "nothing found: " + tooltip([], "", 0));
+// A Recent row is the same game again: it must not be counted twice.
+const count = new Function("games", barBlock("readonly property int gameCount: {"));
+assert(count(mixed) === 2, "two launchable rows, got " + count(mixed));
+assert(count(mixed.concat([{ launch: ["b"], source: "recent", dupeOf: "steam:1" }])) === 2,
+  "a recent duplicate is not a second game: " + count(mixed.concat([{ launch: ["b"], source: "recent", dupeOf: "steam:1" }])));
 
 console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip");

@@ -543,6 +543,21 @@ def game_removal(opts, dest):
             "delete": [GAME_SETUP, "remove", real, "--delete"]}
 
 
+def launched_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "launched.json")
+
+
+def launched_log(opts):
+    """When each game last ran and how long its window was up, as game-watch.sh
+    writes it. Read-only here: the panel never invents a number."""
+    try:
+        with open(launched_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def rank_row(game):
     """Which of two rows for one title is worth keeping: playable, installer, archive."""
     if game.get("launch"):
@@ -1226,6 +1241,7 @@ STEAM_SEARCH = "https://store.steampowered.com/api/storesearch/?cc=se&l=en&term=
 STEAM_DETAILS = "https://store.steampowered.com/api/appdetails?l=en&appids="
 COVER_TIMEOUT = 15
 COVER_QUERY = 2   # bump when the query changes: a cached miss is then retried
+RECENT_MAX = 10   # how many rows the Recent section repeats
 
 
 def cover_key(name):
@@ -1510,6 +1526,24 @@ def scan(opts):
             # an answer, and asking again would open a process on every panel.
             missing.add(cover_key(g.get("name") or ""))
     games.sort(key=lambda g: (g["source"], str(g["name"]).lower()))
+    # The launch log game-watch.sh keeps: when a game last ran, and how long its
+    # window was up. A minute is the first length worth printing.
+    log = launched_log(opts)
+    for g in games:
+        entry = log.get(g.get("id")) or {}
+        if entry.get("at"):
+            g["lastPlayed"] = int(entry["at"])
+        if float(entry.get("played") or 0) >= 60:
+            g["played"] = int(entry["played"])
+            g["detail"] = (g["detail"] + " · " if g["detail"] else "") + \
+                "played " + elapsed_text(g["played"])
+    # A Recent section on top: the same rows again, newest first, so the ten you
+    # actually play are not a hundred rows down. The bar count skips them.
+    recent = sorted((g for g in games if g.get("lastPlayed")),
+                    key=lambda g: -g["lastPlayed"])[:RECENT_MAX]
+    for g in reversed(recent):
+        row = dict(g, source="recent", dupeOf=g["id"])
+        games.insert(0, row)
     counts = {}
     for g in games:
         counts[g["source"]] = counts.get(g["source"], 0) + 1
@@ -1891,6 +1925,22 @@ def selftest():
     old = scan({"home": tmp, "sources": ["steam"]})
     assert old["compatStale"] == 1, old["compatStale"]
     assert old["games"][0]["compat"]["tier"] == "gold", old["games"][0]
+
+    # The launch log: a game that ran is repeated in Recent, newest first, and the
+    # time it was up is part of the row it repeats.
+    open(f"{tmp}/xdg/gameshelf/launched.json", "w").write(json.dumps(
+        {"steam:123": {"at": 1700000000, "played": 3700, "name": "Tiny"}}))
+    withlog = scan({"home": tmp, "sources": ["steam"]})
+    assert withlog["counts"].get("recent") == 1, withlog["counts"]
+    recent_row = withlog["games"][0]
+    assert recent_row["source"] == "recent" and recent_row["dupeOf"] == "steam:123", recent_row
+    assert "played 1h 01m" in recent_row["detail"], recent_row["detail"]
+    # A minute is the first length worth printing: a quick test launch says nothing.
+    open(f"{tmp}/xdg/gameshelf/launched.json", "w").write(json.dumps(
+        {"steam:123": {"at": 1700000000, "played": 40}}))
+    assert "played" not in scan({"home": tmp, "sources": ["steam"]})["games"][0]["detail"], \
+        "a 40-second launch is not a played time"
+    os.remove(f"{tmp}/xdg/gameshelf/launched.json")
 
     # How long a row has been working, and whether it is still working at all.
     assert elapsed_text(45) == "45s" and elapsed_text(125) == "2m 5s" \

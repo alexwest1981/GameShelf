@@ -99,6 +99,11 @@ a section's own header has scrolled away, a strip under the filter names the
 section you are inside (with its icon and count) so you always know where you are;
 clicking that strip folds the section.
 
+The top section, **Recent**, repeats the ten games you played last, newest first.
+It is started from the panel and not from Steam's own record, so the folder games
+are in it too; a row carries how long the game's window was up (`played 1h 15m`)
+once that is a minute or more, and the bar count does not count the repeat twice.
+
 ## What it finds
 
 | Source | Where it reads | How it starts |
@@ -249,6 +254,11 @@ separate **Remove game** button, which asks the same question about
   after 60s — it may have failed to start*. Silence is the normal answer, and it
   never delays the launch. Known limit: Steam opening its own library window counts
   as the game coming up.
+- **What it remembers.** The same watcher writes `~/.local/share/gameshelf/launched.json`:
+  the start as soon as a window is up, and the played time when that window's class
+  is gone (checked every 30 s, so a window whose title changes is still the same
+  game). That file is the whole of Recent — nothing else is logged, and the time is
+  measured from the window rather than remembered.
 - **Hiding one** works like any other id:
 
   ```bash

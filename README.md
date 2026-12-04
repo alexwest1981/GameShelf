@@ -190,6 +190,19 @@ Per game rather than one global switch, because a title that only works the othe
 way round is a per-game thing, and a global switch plus a list of exceptions is
 that same data with more UI on top.
 
+**Launch arguments, per game.** A row that starts a real command line carries a
+hover-only **Args** — `-windowed`, `-dx11`, whatever the game's own flags are — and
+the words are appended to the end of that row's argv, split the way a shell
+would split them. They live in `~/.local/share/gameshelf/args.json`:
+
+```
+python3 scan-games.py --args '{"id": "file:/home/me/Games/Foo/foo.exe", "args": "-windowed"}'
+```
+
+A launcher row (`steam://`, `xdg-open`, `gtk-launch`, Lutris) takes none of ours:
+Steam and the desktop entry own that command line, and arguments appended to a URL
+are arguments to nothing. An unbalanced quote is refused rather than half-written.
+
 **One section at a time.** A section header is the fold control: click `Steam` and
 its rows go away, its count stays, and the caret turns to `▸`. Each header carries
 its source's own mark from the icon theme (`steam`, `heroic`, `applications-games`,

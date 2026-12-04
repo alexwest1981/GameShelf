@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -995,6 +996,41 @@ def engine_overrides(opts):
     return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
 
+def args_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "args.json")
+
+
+def args_overrides(opts):
+    """Per-game launch arguments, the ones Steam would keep in its own properties."""
+    try:
+        with open(args_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if str(v or "").strip()}
+
+
+def set_args(opts, gid, text):
+    path = args_path(opts)
+    args = args_overrides(opts)
+    words = str(text or "").strip()
+    try:
+        shlex.split(words)
+    except ValueError:
+        return None     # unbalanced quotes: refuse the write instead of a broken launch
+    if words:
+        args[gid] = words
+    else:
+        args.pop(gid, None)     # absent is "no arguments": no file of empties
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(args, f, indent=0, sort_keys=True)
+    os.replace(path + ".tmp", path)
+    return args
+
+
 def set_engine(opts, gid, engine):
     path = engines_path(opts)
     engines = engine_overrides(opts)
@@ -1651,6 +1687,21 @@ def scan(opts):
                 folder = argv[at + 1]
         if folder and os.path.isdir(folder):
             g["folder"] = folder
+    # Launch arguments per game, appended to the row's own argv. A launcher row
+    # (steam://, xdg-open, gtk-launch) takes none of ours: Steam owns that one.
+    overrides = args_overrides(opts)
+    for g in games:
+        text = overrides.get(g["id"])
+        argv = g.get("launch") or []
+        if not text or not argv or not os.path.isabs(str(argv[0])):
+            continue
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            continue    # a bad entry must never break a scan
+        g["launch"] = list(argv) + words
+        g["args"] = text
+        g["detail"] = (g["detail"] + " · " if g["detail"] else "") + text
     # A Recent section on top: the same rows again, newest first, so the ten you
     # actually play are not a hundred rows down. The bar count skips them.
     recent = sorted((g for g in games if g.get("lastPlayed")),
@@ -1796,8 +1847,9 @@ def selftest():
     desktop("valheim", "Valheim", "steam steam://rungameid/892970")
     desktop("nodisplay", "Secret Game", "secret", extra="NoDisplay=true\n")
 
-    out = scan({"home": tmp, "sources": ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"],
-                "folders": [f"{tmp}/games"], "desktopDirs": [apps]})
+    opts = {"home": tmp, "sources": ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"],
+            "folders": [f"{tmp}/games"], "desktopDirs": [apps]}
+    out = scan(opts)
     ids = {g["id"]: g for g in out["games"]}
     # An entry's own Icon= is a path or a theme name, and nothing else gets one.
     assert ids["desktop:tiny-game"].get("iconFile") == "/usr/share/pixmaps/tiny.png", \
@@ -1818,6 +1870,24 @@ def selftest():
     # Only a game inside the games dir has a folder to open: a download has none,
     # and neither does a game kept outside it.
     assert not any(g.get("folder") for g in folders), "games outside the games dir have no folder"
+    # Launch arguments: appended to a row that starts a real argv, and never to a
+    # launcher row (steam://, xdg-open) that owns its own command line.
+    guac_id = [g["id"] for g in folders if g["name"] == "Guacamelee"][0]
+    assert set_args(opts, guac_id, "-windowed -dx11") is not None
+    row = [g for g in scan(opts)["games"] if g["id"] == guac_id][0]
+    assert row["launch"][-2:] == ["-windowed", "-dx11"], row["launch"]
+    assert row.get("args") == "-windowed -dx11" and "-windowed -dx11" in row["detail"], row
+    team_id = [g["id"] for g in scan(opts)["games"] if g["source"] == "steam"][0]
+    before = [g for g in scan(opts)["games"] if g["id"] == team_id][0]["launch"]
+    set_args(opts, team_id, "-nope")
+    after = [g for g in scan(opts)["games"] if g["id"] == team_id][0]
+    assert after["launch"] == before and "args" not in after, "a launcher row takes no arguments"
+    assert set_args(opts, guac_id, "-a \"b") is None, "unbalanced quotes are refused"
+    assert args_overrides(opts)[guac_id] == "-windowed -dx11", "a refused write changes nothing"
+    set_args(opts, guac_id, "")
+    assert guac_id not in args_overrides(opts), "empty arguments leave no entry"
+    assert [g for g in scan(opts)["games"] if g["id"] == guac_id][0]["launch"][-1] != "-dx11", \
+        "cleared arguments are gone from the command line"
     assert not [g for g in folders if "md5" in g["id"].lower()], "a checksum file is not a game"
     # QuickSFV.EXE is an .exe, so the extension cannot say it: the name has to.
     assert not [g for g in folders if g["name"] == "MD5"], "the repack's checksum tool is not a game"
@@ -2181,6 +2251,21 @@ def main():
             print("usage: --engine <game id> <auto|wine|proton|steam>", file=sys.stderr)
             return 2
         print(json.dumps(set_engine(opts, sys.argv[at + 1], sys.argv[at + 2]), sort_keys=True))
+        return 0
+    if "--args" in sys.argv:
+        # One game's launch arguments, as the panel's dialog leaves them:
+        #   scan-games.py --args '{"id": "file:/…/x.exe", "args": "-windowed"}'
+        at = sys.argv.index("--args")
+        try:
+            data = json.loads(sys.argv[at + 1])
+        except (IndexError, ValueError):
+            print('usage: --args \'{"id": <game id>, "args": "<words>"}\'', file=sys.stderr)
+            return 2
+        kept = set_args(opts, str(data.get("id") or ""), str(data.get("args") or ""))
+        if kept is None:
+            print("unbalanced quotes in arguments", file=sys.stderr)
+            return 2
+        print(json.dumps(kept, sort_keys=True))
         return 0
     if "--collapse" in sys.argv:
         # Which sections are folded, as the panel's header clicks leave it:

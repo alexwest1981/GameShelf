@@ -40,8 +40,10 @@ Status: `[ ]` planned · `[~]` in progress · `[x]` done and tested.
       and shows on rows; the tooltip still only counts.
 - [x] **9. Remember the scroll position.** With Recent on top the list starts at the
       top on every open, which is wrong once you were reading the F's.
-- [ ] **10. Launch arguments per game** (`-windowed`, `-dx11`). Steam has them,
-      GameShelf does not; same per-game store as the engine choice.
+- [x] **10. Launch arguments per game** (`-windowed`, `-dx11`). A hover-only **Args**
+      opens a field; the words go on the end of that row's argv, split like a shell
+      would. Own file (`args.json`) so the engine store keeps its shape. A launcher
+      row takes none: arguments appended to a `steam://` URL are arguments to nothing.
 
 ## Where the line is
 

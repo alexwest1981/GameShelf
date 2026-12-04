@@ -52,6 +52,9 @@ Item {
   // How far down the list you were when it closed, so the next open starts there.
   property real scrollMemory: 0
   property bool pendingRestore: false
+  // The row whose launch arguments are being edited, and the field's text.
+  property var argsTarget: null
+  property string argsText: ""
   // The row whose Remove archive was pressed, waiting for trash-or-delete.
   property var removeTarget: null
   // What the dialog is about: the download ("archive") or the game we unpacked.
@@ -183,6 +186,7 @@ Item {
     // A panel closed while the remove dialog was up would otherwise reopen with
     // that dialog over an empty target and nothing to remove.
     removeConfirm.visible = false
+    argsDialog.visible = false
     actionError = ""
     selectedIndex = -1
     filterField.text = ""   // a launcher opens on a fresh search, not last one's
@@ -366,6 +370,26 @@ Item {
     if (open) { root.openAllSections(); return }
     var game = root.listedGames[root.selectedIndex]
     if (game && root.collapsed.indexOf(game.source) < 0) root.toggleSection(game.source)
+  }
+
+  // The row whose Args dialog is up, and what its field holds: same shape as the
+  // remove dialog, one text field instead of three buttons.
+  function askArgs(game) {
+    if (!game) return
+    root.argsTarget = game
+    root.argsText = String(game.args || "")
+    argsField.text = root.argsText
+    argsDialog.visible = true
+  }
+
+  function saveArgs() {
+    var game = root.argsTarget
+    argsDialog.visible = false
+    root.argsTarget = null
+    if (!game || !game.id) return
+    argsProc.command = ["python3", root.helper, "--args",
+                        JSON.stringify({ id: game.id, args: argsField.text })]
+    argsProc.running = true
   }
 
   // Opening the folder a game lives in: saves, mods and logs are in there, and the
@@ -728,6 +752,21 @@ Item {
       if (exitCode !== 0) {
         root.actionError = "the size pass failed (exit " + exitCode + ")"
           + (sizesErr.text ? ": " + String(sizesErr.text).trim() : "")
+      }
+      root.rescan()
+    }
+  }
+
+  // One game's launch arguments: written to args.json, and the row comes back with
+  // them on the end of its own argv.
+  Process {
+    id: argsProc
+    running: false
+    stderr: StdioCollector { id: argsErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "the arguments were not saved"
+          + (argsErr.text ? ": " + String(argsErr.text).trim() : "")
       }
       root.rescan()
     }
@@ -1199,6 +1238,18 @@ Item {
                   onClicked: root.openFolder(delegateRoot.game)
                 }
 
+                // Steam keeps launch options per game; a row that starts a real argv
+                // gets the same, on the end of that argv.
+                Button {
+                  visible: rowHover.hovered && !!delegateRoot.game && !!delegateRoot.game.launch
+                           && String(delegateRoot.game.launch[0] || "").charAt(0) === "/"
+                  text: "Args"
+                  foreground: root.themeMuted
+                  tooltipText: delegateRoot.game && delegateRoot.game.args
+                    ? "Arguments: " + delegateRoot.game.args : "Add launch arguments"
+                  onClicked: root.askArgs(delegateRoot.game)
+                }
+
                 // Which engine starts this .exe: Wine, Proton, or Steam's own
                 // choice for a shortcut. One per game — a title that only works
                 // one way is a per-game thing.
@@ -1401,6 +1452,80 @@ Item {
                 text: "Cancel"
                 foreground: root.themeFg
                 onClicked: root.confirmRemove("cancel")
+              }
+            }
+          }
+        }
+      }
+
+      // Launch arguments: one field, Enter saves, Escape leaves it as it was. The
+      // same overlay as the remove dialog, because the panel has one of those.
+      Rectangle {
+        id: argsDialog
+        visible: false
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.45)
+        focus: visible
+        onVisibleChanged: if (visible) argsField.forceActiveFocus()
+
+        Rectangle {
+          anchors.centerIn: parent
+          width: Math.min(parent.width - Style.space(40), 440)
+          height: argsColumn.implicitHeight + Style.space(28)
+          radius: Style.cornerRadius
+          color: root.themeBg
+          border.color: root.lineColor
+          border.width: 1
+
+          ColumnLayout {
+            id: argsColumn
+            anchors.fill: parent
+            anchors.margins: Style.space(16)
+            spacing: Style.space(10)
+
+            Text {
+              Layout.fillWidth: true
+              text: (root.argsTarget ? root.argsTarget.name : "") + " — launch arguments"
+              color: root.themeFg
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              font.bold: true
+              elide: Text.ElideRight
+            }
+            TextField {
+              id: argsField
+              Layout.fillWidth: true
+              placeholderText: "-windowed -dx11"
+              color: root.themeFg
+              Keys.onReturnPressed: root.saveArgs()
+              Keys.onEnterPressed: root.saveArgs()
+              Keys.onEscapePressed: function(event) {
+                argsDialog.visible = false
+                root.argsTarget = null
+                event.accepted = true
+              }
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "Added to the end of this game's own command line; empty removes them."
+              color: root.themeMuted
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+              Item { Layout.fillWidth: true }
+              Button {
+                text: "Cancel"
+                foreground: root.themeFg
+                onClicked: { argsDialog.visible = false; root.argsTarget = null }
+              }
+              Button {
+                text: "Save"
+                foreground: Commons.Color.accent
+                onClicked: root.saveArgs()
               }
             }
           }

@@ -25,6 +25,40 @@ done
 # The helpers are run by hand as well (the README documents the manual scan).
 chmod 0755 "$DEST/scan-games.py" "$DEST/bin/game-wine.sh" "$DEST/bin/game-setup.sh" "$DEST/bin/game-watch.sh"
 
+# The two runtimes nothing else on this box provides: system wine runs a bare
+# .exe, Proton Experimental runs an installer. Both are checked first, so a Wine
+# built by hand or a Proton already in the library is left alone.
+echo "== runtime"
+if command -v wine >/dev/null 2>&1; then
+  echo "  wine present"
+elif omarchy pkg add wine; then
+  echo "  wine installed"
+else
+  echo "  wine is missing — run: omarchy pkg add wine"
+fi
+
+# SteamCMD, not the Steam client: a client install needs a click, and this build
+# is a free anonymous app. force_install_dir must be the build's own folder —
+# SteamCMD commits content straight into it and keeps its manifest one level
+# down (measured: the library root left Proton's files/ in Steam's own root).
+steam_dir=$HOME/.local/share/Steam
+[ -d "$steam_dir" ] || steam_dir=$HOME/.steam/steam
+proton="$steam_dir/steamapps/common/Proton - Experimental"
+if [ -x "$proton/proton" ]; then
+  echo "  Proton - Experimental present"
+elif [ ! -d "$steam_dir" ]; then
+  echo "  no Steam library — skipping Proton, installers fall back to wine"
+else
+  echo "  downloading Proton - Experimental (1.5 GB)"
+  command -v steamcmd >/dev/null 2>&1 || omarchy pkg aur add steamcmd || true
+  steamcmd +force_install_dir "$proton" +login anonymous +app_update 1493710 validate +quit >/dev/null 2>&1 || true
+  if [ -x "$proton/proton" ]; then
+    echo "  Proton - Experimental installed"
+  else
+    echo "  Proton download failed — installers fall back to wine"
+  fi
+fi
+
 echo "== validating"
 if omarchy plugin validate "$DEST"; then
   echo "  manifest ok"

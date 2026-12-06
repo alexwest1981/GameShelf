@@ -32,10 +32,13 @@ bash install.sh --no-enable  # same, but leave it out of the bar
 ```
 
 The repository owns the sources; the plugin folder is a build artifact, so run
-`install.sh` again after `git pull`. A changed `Panel.qml` needs
+`install.sh` again after `git pull`. `install.sh` also installs the two runtimes
+the plugin starts games with — system `wine` (through pacman, so it asks for
+root) and `Proton - Experimental` (a 1.5 GB anonymous SteamCMD download) — and
+skips either when it is already there. A changed `Panel.qml` needs
 `omarchy restart shell`: the shell reloads the bar widget on a file change but
 keeps a panel it has already created, which shows up as a panel with the old
-buttons and the new data. Nothing needs root.
+buttons and the new data.
 
 ## Remove
 
@@ -433,8 +436,8 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
   launcher ships its own `.desktop` handler).
 - The launchers themselves. GameShelf never calls Steam's, Lutris' or Heroic's
   APIs and never writes into their libraries — it only reads their manifest files.
-- `wine` and `md5sum` — needed only for a `Folders` row that is a bare `.exe`.
-  Nothing else uses them.
+- `wine` — installed by `install.sh` if it is missing; needed only for a
+  `Folders` row that is a bare `.exe`. `md5sum` comes with the base system.
 - `unrar` and `7z` — only for archives (`unrar` because 7z cannot read RAR5), plus
   `zipfile` from python for `.zip`.
 - `gio` — only for **Remove archive → To the trash**.
@@ -442,7 +445,8 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
   when it exists.
 - A Proton build (`~/.local/share/Steam/steamapps/common/Proton*`) — optional;
   installers and the games they install use it, everything Wine falls back to
-  system `wine` without it.
+  system `wine` without it. `install.sh` fetches `Proton - Experimental` when
+  Steam is installed and no Proton build is in the library.
 - `winetricks` and `cabextract` — optional, only for `GAMESHELF_VERBS` / `--setup`
   (a .NET or a VC++ runtime in a game's prefix).
 

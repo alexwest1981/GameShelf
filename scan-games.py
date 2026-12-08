@@ -42,6 +42,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1177,7 +1178,7 @@ def first_game(root):
 def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
     """Rows for the folders you pointed at: games that are ready, and downloads
     that are not - an archive to unpack, an installer to run."""
-    games, pending = [], 0
+    games, pending = [], {}   # pending: extension -> how many could not be listed
     home = home_of(opts)
     walk = {} if walk is None else walk
     unpacked = unpacked_titles(opts)
@@ -1205,7 +1206,8 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
             if not state:
                 answer = cached_answer(real, cache)
                 if answer is None:
-                    pending += 1   # --classify answers; the panel rescans then
+                    ext = os.path.splitext(real)[1].lower()
+                    pending[ext] = pending.get(ext, 0) + 1   # --classify answers; the panel rescans then
                     continue
                 if answer == 0:
                     continue
@@ -1597,7 +1599,7 @@ def scan(opts):
             games += scan_desktop(opts, hidden)
         except Exception as e:
             errors.append(f"desktop: {e}")
-    pending_archives = 0
+    pending_archives = {}
     if "folders" in sources:
         try:
             _, cache = archive_cache(opts)
@@ -1611,6 +1613,17 @@ def scan(opts):
                 _write_json(walk_cache_path(opts), walk)
         except Exception as e:
             errors.append(f"folders: {e}")
+
+    # An archive no reader can open stays unanswered for good, and the panel says
+    # nothing about a row it never made: name the missing tool instead of going
+    # quiet (measured on this box: 27 .rar rows vanished without a word).
+    reader = {".rar": "unrar", ".7z": "7z"}   # .zip needs none: stdlib zipfile
+    gone = sorted({t for e in pending_archives
+                   if (t := reader.get(e, "7z")) and not shutil.which(t)})
+    if gone:
+        n = sum(pending_archives.values())
+        errors.append("%d download%s cannot be listed: no %s"
+                      % (n, "" if n == 1 else "s", " and no ".join(gone)))
 
     # One row per title, after every source has had its say.
     games = merge_titles(games)
@@ -1729,7 +1742,7 @@ def scan(opts):
             compat_stale += 1
     return {"schema": SCHEMA, "games": games, "counts": counts, "errors": errors,
             "folders": folder_list(opts),
-            "pendingClassification": pending_archives, "pendingCovers": len(missing),
+            "pendingClassification": sum(pending_archives.values()), "pendingCovers": len(missing),
             "sizeStale": size_stale,
             "compatStale": compat_stale, "collapsed": collapsed_sources(opts)}
 
@@ -1998,6 +2011,22 @@ def selftest():
 
     out3 = scan(opts3)
     assert out3["pendingClassification"] == 0, out3["pendingClassification"]
+
+    # An archive nothing can read must say why it is not there (measured on this
+    # box: 27 .rar rows vanished and the panel said nothing at all).
+    os.makedirs(f"{tmp}/raronly")
+    open(f"{tmp}/raronly/Some.Game.rar", "w").write("Rar!")
+    quiet_opts = {"home": tmp, "sources": ["folders"], "stateDir": f"{tmp}/quiet-tasks",
+                  "folders": [f"{tmp}/raronly"]}
+    os.makedirs(f"{tmp}/no-readers", exist_ok=True)
+    saved_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = f"{tmp}/no-readers"   # what this box looked like: no unrar
+    try:
+        quiet = scan(quiet_opts)
+    finally:
+        os.environ["PATH"] = saved_path
+    assert quiet["pendingClassification"] == 1, quiet["pendingClassification"]
+    assert any("no unrar" in e for e in quiet["errors"]), quiet["errors"]
 
     # A cover the pass cached lands on the folder row; the lookup itself is
     # conservative, so an artbook above the game never becomes its picture.

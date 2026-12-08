@@ -59,6 +59,23 @@ else
   fi
 fi
 
+# The archive readers: unrar lists and unpacks RAR5 (7z cannot read it), 7z
+# lists and unpacks everything else, .zip included. Neither is on a stock box,
+# and without them the archive rows never appear at all.
+echo "== archives"
+need=()
+command -v unrar >/dev/null 2>&1 || need+=(unrar)
+command -v 7z >/dev/null 2>&1 || need+=(7zip)
+if [ ${#need[@]} -gt 0 ]; then
+  if omarchy pkg add "${need[@]}"; then
+    echo "  ${need[*]} installed"
+  else
+    echo "  ${need[*]} missing — .rar/.7z downloads stay hidden without them"
+  fi
+else
+  echo "  unrar and 7z present"
+fi
+
 echo "== validating"
 if omarchy plugin validate "$DEST"; then
   echo "  manifest ok"

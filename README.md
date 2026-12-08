@@ -438,8 +438,9 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
   APIs and never writes into their libraries — it only reads their manifest files.
 - `wine` — installed by `install.sh` if it is missing; needed only for a
   `Folders` row that is a bare `.exe`. `md5sum` comes with the base system.
-- `unrar` and `7z` — only for archives (`unrar` because 7z cannot read RAR5), plus
-  `zipfile` from python for `.zip`.
+- `unrar` and `7z` — installed by `install.sh` if they are missing; only for
+  archives (`unrar` because 7z cannot read RAR5, `7z` for RAR5-less archives and
+  every unpack), plus `zipfile` from python to list `.zip`.
 - `gio` — only for **Remove archive → To the trash**.
 - `notify-send` — optional; the unpack/install helper announces start and finish
   when it exists.

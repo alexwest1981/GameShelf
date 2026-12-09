@@ -136,7 +136,7 @@ once that is a minute or more, and the bar count does not count the repeat twice
 | **Lutris** | `~/.config/lutris/games/*.yml` | `lutris:rungame/<slug>` |
 | **Heroic** | side-loaded apps, Epic (`legendary`) and GOG libraries under `~/.config/heroic/` | the game's own executable, otherwise `heroic://launch/<runner>/<app_name>` |
 | **Desktop** | `.desktop` entries with `Categories=Game` in `~/.local/share/applications`, `/usr/share/applications` and the Flatpak exports. Entries that are a front end for another library (Steam, Lutris, Heroic, Moonlight, Bottles, itch, RetroArch, Prism) are left to the source that owns their games | `gio launch <entry>` |
-| **Folders** | one starter per folder: the native starter if there is one, then an AppImage, then a bare `.exe` through Wine; helper scripts, checksum files (`.md5`, `.sfv`, `.sha*`) and the repack's own checksum tools (`QuickSFV.EXE`, `md5sum.exe`) and crash handlers are skipped, and a folder whose only starter is an installer becomes an **Install** row | the executable itself — a script that lost its exec bit in the unpack goes through `bash` — and an `.exe` through `bin/game-wine.sh` |
+| **Folders** | one starter per folder: the native starter if there is one, then an AppImage, then a bare `.exe` (Proton); helper scripts, checksum files (`.md5`, `.sfv`, `.sha*`) and the repack's own checksum tools (`QuickSFV.EXE`, `md5sum.exe`) and crash handlers are skipped, and a folder whose only starter is an installer becomes an **Install** row | the executable itself — a script that lost its exec bit in the unpack goes through `bash` — and an `.exe` through `bin/game-wine.sh` |
 | **Archives** | `.rar`, `.zip` and `.7z` in a folder you scan, when the archive holds a starter, minus archives that already have an unpacked folder beside them | **Unpack** to `~/Games` (the game row appears when it is done) |
 | **Installers** | a folder whose only starter is `setup.exe` / `Install.exe` — FitGirl, KaOs, Vanya repacks, a GOG setup | **Install <game>** through Proton, then **Launch** |
 
@@ -147,8 +147,9 @@ means a `winetricks` tweak or a 32-bit title in one prefix cannot break the next
 nothing is written into the game folder, and deleting the prefix is the whole
 uninstall. Point `GAMESHELF_WINE_DIR` somewhere else to move them.
 
-A bare `.exe` row — a repack you already unpacked by hand — starts through system
-Wine. Anything GameShelf itself produced (an unpacked archive, an installed game)
+A bare `.exe` row — a repack you already unpacked by hand — starts through the
+newest Proton build too, in a prefix of its own. Anything GameShelf itself
+produced (an unpacked archive, an installed game)
 starts through the newest numbered Proton build Steam has installed
 (`Proton 10.0` before `Proton 9.0`, and a numbered build before
 `Proton - Experimental`, which tracks Steam's daily changes), and falls back to
@@ -185,7 +186,7 @@ restart. Launching happens detached — the game keeps running if the panel clos
 **Which engine, per game.** A row that starts a Windows `.exe` carries a small
 button showing what will start it: `Wine`, `Proton`, or `Steam` — a shortcut whose
 engine Steam has picked for it. Clicking walks Auto → Proton → Wine and back.
-`Auto` is the row's own default (Wine for a bare `.exe` from a folder, Proton for
+`Auto` is the row's own default (Proton for a bare `.exe` from a folder, and for
 anything GameShelf unpacked or installed), and for a Steam shortcut it is Steam's
 answer, read from `CompatToolMapping` in Steam's `config.vdf` — measured: all
 eight shortcuts on this machine are mapped to `proton_experimental`. Nothing is
@@ -472,22 +473,15 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
   `.AppImage` or `.exe` dropped straight into `~/Downloads` is found once it sits
   in a folder of its own. An archive at the top is still offered, because
   unpacking it is what creates that folder.
-- **`.exe` rows are Wine, warts and all.** The system `wine` with its wine-mono
-  and wine-gecko, no DXVK: enough for the small Unity/GameMaker repacks this
-  source finds, wrong for a game that wants real Proton and untuned for a game
-  with its own `winetricks` recipe. The prefix is per game but nobody tunes it
-  for you. Measured on SCRAPSCRAP (Unity 6, GPU-driven instancing): under bare
-  Wine the 3D device came up (`Direct3D 11.0 [level 11.1]`) and the menu drew,
-  while the world stayed black under the HUD — the same `.exe` under the row's
-  own **Proton** button renders the full scrapyard. Press the engine button
-  (Auto → Proton) for that kind of title; it needs no Steam entry.
-- **A modern Unreal title under Wine is unproven.** Measured on an Unreal Engine
-  5.6 repack: Wine 11 + `vcrun2022` in the game's own prefix reached its main menu
-  with the menu drawn, while the 3D viewport stayed white — but that run was on a
-  virtual display with no GPU (`Xvfb`, and Wine's own EGL init failed there with
-  `MESA-EGL: egl: failed to create dri2 screen`), so it says nothing about a real
-  GPU. If it stays white on your own screen, that one belongs in Steam, where
-  Proton brings DXVK. The `.exe` row is still the right row to *find* it with.
+- **`.exe` rows get Proton, not bare Wine.** DXVK and vkd3d-proton are what a
+  modern title needs, so `Auto` starts a bare `.exe` under the newest Proton build
+  in a prefix of its own; without a Proton build it falls back to system Wine.
+  Measured on SCRAPSCRAP (Unity 6, GPU-driven instancing): the bare-Wine run
+  brought up the 3D device (`Direct3D 11.0 [level 11.1]`) and drew the menu, while
+  the world stayed black behind the HUD — the same `.exe` under Proton renders the
+  full scrapyard. The prefix is per game and nobody tunes it for you: a title with
+  its own `winetricks` recipe is a `bin/game-wine.sh --setup` away, and the engine
+  button still walks one row back to Wine on purpose.
 - **Installers are a one-shot guess.** The installer runs once, through Proton, and
   then up to three executables it left in the prefix are offered (biggest first,
   minus uninstallers, redistributables and crash handlers). One that wants a

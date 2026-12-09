@@ -1119,9 +1119,10 @@ def engine_row(engines, compat, gid, exe, default="proton", extra=()):
     """The start argv, the engine it ended up as, and what the user picked.
 
     auto keeps what the row would do anyway: a bare .exe from a folder runs under
-    Wine, anything this plugin produced runs under Proton. steam asks Steam's own
-    mapping for a shortcut's appid and falls back to Proton when it has nothing —
-    which is where a shortcut's default lands.
+    Proton (its own prefix; system Wine when no Proton build is installed), as does
+    anything this plugin produced. steam asks Steam's own mapping for a shortcut's
+    appid and falls back to Proton when it has nothing — which is where a
+    shortcut's default lands.
     """
     choice = (engines.get(gid) or "auto").lower()
     engine = default if choice == "auto" else choice
@@ -1310,16 +1311,23 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
             known_dirs.add(os.path.dirname(real))
             name = re.sub(r"[._-]+", " ", _folder_title(os.path.dirname(real))).strip()
             if real.lower().endswith(".exe"):
-                # A bare Windows game: Wine, in a prefix of its own — unless the
-                # game is set to run under Proton.
+                # A bare Windows game starts under Proton when a build is
+                # installed: DXVK and vkd3d-proton are what a modern Unity/Unreal
+                # title needs. Measured on SCRAPSCRAP (Unity 6, GPU-driven
+                # instancing): through wined3d the D3D11 device came up and the
+                # menu drew, but the world stayed black behind the HUD; the same
+                # .exe under Proton renders it. game-wine.sh falls back to system
+                # Wine when no Proton build is there, which is why this default
+                # needs no check here.
                 row = {
                     "id": gid,
                     "name": name or os.path.basename(real),
                     "source": "folders",
-                    "detail": "Wine \u00b7 " + real.replace(home, "~"),
+                    "detail": real.replace(home, "~"),
                 }
                 row["launch"], row["engine"], row["engineChoice"] = engine_row(
-                    engines, compat, gid, real, default="wine")
+                    engines, compat, gid, real)
+                row["detail"] = row["engine"].capitalize() + " \u00b7 " + row["detail"]
                 games.append(row)
                 continue
             # A repack that lost its exec bits in the unpack still starts: a
@@ -1910,7 +1918,9 @@ def selftest():
     assert ids["file:" + old]["launch"] == ["bash", old], \
         "a starter without the exec bit goes through bash, not EACCES"
     toy = os.path.realpath(f"{tmp}/games/Toys.Shop.Tidy.Up/game/ToyShopTidyUp.exe")
-    assert ids["file:" + toy]["launch"] == [WINE_RUN, toy], folders
+    assert ids["file:" + toy]["launch"] == [WINE_RUN, "--proton", toy], folders
+    assert ids["file:" + toy]["engine"] == "proton", \
+        "a bare .exe from a folder is Proton by default (DXVK, vkd3d)"
     guac = os.path.realpath(f"{tmp}/games/Guacamelee/start.n.sh")
     assert ids["file:" + guac]["launch"] == [guac], \
         "the native starter wins over the .exe deeper in the same repack"
@@ -2118,8 +2128,12 @@ def selftest():
     set_engine(eng, "shortcut:987654", "wine")
     got = eng_get("shortcut:987654")
     assert got["launch"] == [WINE_RUN, tiny] and got["engine"] == "wine", got
-    # A bare .exe the other way round: Wine by default, Proton when asked.
-    assert eng_get("file:" + toy)["launch"] == [WINE_RUN, toy], eng_get("file:" + toy)
+    # A bare .exe: Proton by default, Wine when asked — the row that only renders
+    # under DXVK keeps working, and the one that wants bare Wine still can.
+    assert eng_get("file:" + toy)["launch"] == [WINE_RUN, "--proton", toy], eng_get("file:" + toy)
+    set_engine(eng, "file:" + toy, "wine")
+    got = eng_get("file:" + toy)
+    assert got["launch"] == [WINE_RUN, toy] and got["engine"] == "wine", got
     set_engine(eng, "file:" + toy, "proton")
     got = eng_get("file:" + toy)
     assert got["launch"] == [WINE_RUN, "--proton", toy] and got["engine"] == "proton", got

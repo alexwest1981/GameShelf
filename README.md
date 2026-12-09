@@ -474,9 +474,13 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
   unpacking it is what creates that folder.
 - **`.exe` rows are Wine, warts and all.** The system `wine` with its wine-mono
   and wine-gecko, no DXVK: enough for the small Unity/GameMaker repacks this
-  source finds, wrong for a game that wants real Proton (add that one to Steam
-  instead) and untuned for a game with its own `winetricks` recipe. The prefix is
-  per game but nobody tunes it for you.
+  source finds, wrong for a game that wants real Proton and untuned for a game
+  with its own `winetricks` recipe. The prefix is per game but nobody tunes it
+  for you. Measured on SCRAPSCRAP (Unity 6, GPU-driven instancing): under bare
+  Wine the 3D device came up (`Direct3D 11.0 [level 11.1]`) and the menu drew,
+  while the world stayed black under the HUD — the same `.exe` under the row's
+  own **Proton** button renders the full scrapyard. Press the engine button
+  (Auto → Proton) for that kind of title; it needs no Steam entry.
 - **A modern Unreal title under Wine is unproven.** Measured on an Unreal Engine
   5.6 repack: Wine 11 + `vcrun2022` in the game's own prefix reached its main menu
   with the menu drawn, while the 3D viewport stayed white — but that run was on a

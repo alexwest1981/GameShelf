@@ -1,5 +1,7 @@
 # GameShelf
 
+![GameShelf banner](banner.jpg)
+
 One bar icon for every game on this machine — Steam (including the non-Steam
 games you added to it), Lutris, Heroic, anything with a game entry in your
 application menu, and any folder you point it at. Click the controller, type a

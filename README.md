@@ -1,6 +1,6 @@
 # GameShelf
 
-![GameShelf banner](banner.jpg)
+![GameShelf](preview.jpg)
 
 One bar icon for every game on this machine — Steam (including the non-Steam
 games you added to it), Lutris, Heroic, anything with a game entry in your
@@ -12,7 +12,7 @@ A download that is not a game yet shows up here too: a repack archive gets
 turns into **Launch** when the game exists. See
 [Downloads that are not games yet](#downloads-that-are-not-games-yet).
 
-![GameShelf](preview.jpg)
+![GameShelf banner](banner.jpg)
 
 [OmaGames](https://github.com/davidsmorais/omarchy-omagames) lists Omarchy *game
 plugins*. A Steam, Lutris or Heroic library is not a plugin and can never appear

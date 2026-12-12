@@ -43,7 +43,7 @@ if [ -n "$CHECK" ]; then
   done
   # The artwork rides along but is not code: name it when it drifts, but a
   # missing preview does not make the plugin wrong.
-  for f in icon.png preview.jpg banner.jpg; do
+  for f in icon.png icon-bar.png preview.jpg banner.jpg; do
     if [ -f "$SRC/$f" ] && ! cmp -s "$SRC/$f" "$DEST/$f" 2>/dev/null; then
       echo "  differs: $f"
       drift=1
@@ -78,7 +78,7 @@ if [ -n "$DRY_RUN" ]; then
   else
     echo "  destination is fresh — would create it"
   fi
-  for f in manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh bin/game-watch.sh icon.png preview.jpg banner.jpg; do
+  for f in manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh bin/game-watch.sh icon.png icon-bar.png preview.jpg banner.jpg; do
     [ -f "$SRC/$f" ] || { echo "  missing: $f"; exit 1; }
     echo "  would copy $f"
   done
@@ -112,9 +112,10 @@ elif [ -e "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
 fi
 
 FILES=(manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh bin/game-watch.sh)
-# Artwork named by the manifest (icon/preview/banner): copied when present so
-# the plugin folder carries what the manifest promises.
-for f in icon.png preview.jpg banner.jpg; do
+# Artwork named by the manifest (icon/preview/banner) plus the bar-size icon
+# the widget draws: copied when present so the plugin folder carries what
+# the manifest promises.
+for f in icon.png icon-bar.png preview.jpg banner.jpg; do
   [ -f "$SRC/$f" ] && FILES+=("$f")
 done
 

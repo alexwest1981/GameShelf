@@ -2862,6 +2862,11 @@ def selftest():
     open(exe, "w").write("xx")
     assert cached_walk(walked, walk_launchers, walk_c) == first_walk, "cache hit"
     os.remove(exe)
+    # Removing the file moves the folder's stamp only if the clock has ticked
+    # since the first walk; on a fast filesystem both writes land in the same
+    # nanosecond and the cached answer (correctly) still hits. Touch the
+    # folder explicitly so the rewalk is decided by the stamp, not the clock.
+    os.utime(os.path.join(walked, "Some Game"), None)
     assert cached_walk(walked, walk_launchers, walk_c) == [], "rewalked"
 
     # A game folder is only removable inside the games dir, never the dir itself.

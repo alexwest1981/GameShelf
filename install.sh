@@ -13,6 +13,27 @@ PLUGIN_ID=io.github.alexwest1981.gameshelf
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
 
+# Verify the destination belongs to GameShelf before copying anything into it:
+# a folder that exists but is some other plugin's (or a stray tree) is not ours
+# to overwrite. An existing destination must carry our manifest id; a fresh
+# destination is created below.
+if [ -e "$DEST/manifest.json" ]; then
+  python3 - "$DEST/manifest.json" "$PLUGIN_ID" <<'PY'
+import json, sys
+path, want = sys.argv[1], sys.argv[2]
+try:
+    got = json.load(open(path)).get("id")
+except Exception:
+    got = None
+if got != want:
+    print(f"install.sh: refusing to overwrite {path!r}: manifest id is {got!r}, not {want!r}")
+    sys.exit(1)
+PY
+elif [ -e "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
+  echo "install.sh: refusing to overwrite $DEST: folder exists with no GameShelf manifest" >&2
+  exit 1
+fi
+
 FILES=(manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh bin/game-watch.sh)
 
 echo "== installing $PLUGIN_ID -> $DEST"

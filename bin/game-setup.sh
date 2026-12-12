@@ -209,10 +209,13 @@ log_hint() {
 remove() {
     # A game folder is only ours to delete because we made it: anything else outside
     # GAMES_DIR is refused, and --delete on a directory is rm -r, the most
-    # destructive line in this repo.
+    # destructive line in this repo. The target must be a strict descendant of
+    # GAMES_DIR: the pattern ends in /*/ so it needs at least one path component
+    # after GAMES_DIR — the directory itself (Games/), an outside folder and a
+    # sibling prefix (Games2/) are all refused, however they are spelled.
     if [ -d "$archive" ]; then
         case "$(realpath -- "$archive")/" in
-            "$(realpath -- "$GAMES_DIR")"/*) ;;
+            "$(realpath -- "$GAMES_DIR")"/*/) ;;
             *) echo "game-setup.sh remove: refusing to delete a folder outside $GAMES_DIR: $archive" >&2; exit 2 ;;
         esac
     fi
@@ -288,6 +291,19 @@ PY
         echo "selftest FAILED: deleted a folder outside GAMES_DIR"; exit 1
     fi
     [ -d "$tmp/outside" ] || { echo "selftest FAILED: the refusal removed it anyway"; exit 1; }
+    # The Games directory itself is not a descendant of itself: deleting it would
+    # take the whole library with it. The trailing /*/ in the guard is what
+    # refuses it, so this is the cell that keeps that slash honest.
+    if ( archive="$GAMES_DIR"; remove --delete ) 2>/dev/null; then
+        echo "selftest FAILED: deleted the Games directory itself"; exit 1
+    fi
+    [ -d "$GAMES_DIR" ] || { echo "selftest FAILED: the Games-dir refusal deleted it anyway"; exit 1; }
+    # A sibling that merely shares the prefix ("Games2") is outside too.
+    mkdir -p "$tmp/Games2"
+    if ( archive="$tmp/Games2"; remove --delete ) 2>/dev/null; then
+        echo "selftest FAILED: deleted a sibling-prefix folder"; exit 1
+    fi
+    [ -d "$tmp/Games2" ] || { echo "selftest FAILED: the sibling refusal deleted it anyway"; exit 1; }
 
     # Candidate search: only the game, not the uninstaller or Windows' own exes —
     # and not the plumbing Proton puts in every prefix (measured: a fresh prefix

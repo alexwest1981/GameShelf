@@ -7,6 +7,15 @@ import { readFileSync } from "node:fs";
 
 const src = readFileSync(new URL("../Panel.qml", import.meta.url), "utf8");
 
+// Catalogue names are AutoText by default, which renders <img> inline and can
+// fetch remote images. Every Text sink in the panel must be PlainText.
+const textSinks = (src.match(/Text \{/g) || []).length;
+const plainSinks = (src.match(/textFormat: Text\.PlainText/g) || []).length;
+if (plainSinks < textSinks) {
+  throw new Error("Panel.qml: " + (textSinks - plainSinks) + " Text sink(s) without textFormat: Text.PlainText");
+}
+console.log("plaintext ok: " + plainSinks + "/" + textSinks + " Text sinks are PlainText");
+
 function block(marker) {
   const at = src.indexOf(marker);
   if (at < 0) throw new Error("marker not found: " + marker);

@@ -895,6 +895,7 @@ Item {
             radius: 6
             color: root.themeAccent
             Text {
+              textFormat: Text.PlainText
               anchors.centerIn: parent
               text: String.fromCodePoint(0xF0B82)
               color: root.themeBg
@@ -907,6 +908,7 @@ Item {
             Layout.fillWidth: true
             spacing: 1
             Text {
+              textFormat: Text.PlainText
               text: "GameShelf"
               color: root.themeFg
               font.family: root.fontFamily
@@ -914,6 +916,7 @@ Item {
               font.bold: true
             }
             Text {
+              textFormat: Text.PlainText
               text: {
                 if (root.scanning && root.games.length === 0) return "Scanning…"
                 if (root.games.length === 0) return "No games found in the selected sources"
@@ -1009,6 +1012,7 @@ Item {
         }
 
         Text {
+          textFormat: Text.PlainText
           Layout.fillWidth: true
           visible: root.shownError !== ""
           text: root.shownError
@@ -1040,6 +1044,7 @@ Item {
           }
 
           Text {
+            textFormat: Text.PlainText
             text: hereBar.key === "" ? ""
               : "\u25b4  " + (root.sectionLabels[hereBar.key] || hereBar.key)
                 + "  \u00b7  " + root.sectionCount(hereBar.key)
@@ -1124,6 +1129,7 @@ Item {
                     radius: Style.cornerRadius
                     color: Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.06)
                     Text {
+                      textFormat: Text.PlainText
                       anchors.centerIn: parent
                       text: card.game ? String(card.game.name || "?").trim().charAt(0).toUpperCase() : ""
                       color: root.themeDim
@@ -1134,6 +1140,7 @@ Item {
                 }
 
                 Text {
+                  textFormat: Text.PlainText
                   Layout.fillWidth: true
                   text: card.game ? String(card.game.name || card.game.id) : ""
                   color: root.themeFg
@@ -1198,6 +1205,7 @@ Item {
               }
 
               Text {
+                textFormat: Text.PlainText
                 text: delegateRoot.isHeader
                   ? (root.folded(modelData.key) ? "\u25b8  " : "\u25be  ") + modelData.header + "  \u00b7  " + modelData.count
                   : ""
@@ -1268,6 +1276,7 @@ Item {
                     color: Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.06)
                   }
                   Text {
+                    textFormat: Text.PlainText
                     anchors.centerIn: parent
                     visible: !iconSlot.hasArt
                     text: iconSlot.g ? String(iconSlot.g.name || "?").trim().charAt(0).toUpperCase() : ""
@@ -1307,6 +1316,7 @@ Item {
                   Layout.fillWidth: true
                   spacing: 1
                   Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: delegateRoot.game ? (delegateRoot.game.name || delegateRoot.game.id) : ""
                     color: root.themeFg
@@ -1316,6 +1326,7 @@ Item {
                     elide: Text.ElideRight
                   }
                   Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: delegateRoot.game ? String(delegateRoot.game.detail || "") : ""
                     color: root.themeDim
@@ -1329,6 +1340,7 @@ Item {
                 // column, not the tail of an elided path. The theme font is
                 // monospace, so the digits already line up.
                 Text {
+                  textFormat: Text.PlainText
                   visible: delegateRoot.game && !!delegateRoot.game.size
                   Layout.preferredWidth: Style.space(62)
                   horizontalAlignment: Text.AlignRight
@@ -1339,6 +1351,7 @@ Item {
                 }
 
                 Text {
+                  textFormat: Text.PlainText
                   visible: delegateRoot.game && !!delegateRoot.game.status
                   text: delegateRoot.game ? String(delegateRoot.game.status || "") : ""
                   color: delegateRoot.game && delegateRoot.game.state === "failed"
@@ -1465,6 +1478,7 @@ Item {
         }
 
         Text {
+          textFormat: Text.PlainText
           Layout.fillWidth: true
           visible: !root.scanning && root.games.length === 0 && root.scanError === ""
           horizontalAlignment: Text.AlignHCenter
@@ -1483,6 +1497,7 @@ Item {
           spacing: Style.space(8)
 
           Text {
+            textFormat: Text.PlainText
             text: "Folders"
             color: root.themeDim
             font.family: root.fontFamily
@@ -1513,6 +1528,7 @@ Item {
                   spacing: Style.space(2)
 
                   Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: root.prettyPath(chip.folder)
                     color: root.themeFg
@@ -1522,6 +1538,7 @@ Item {
                   }
 
                   Text {
+                    textFormat: Text.PlainText
                     Layout.preferredWidth: Style.space(16)
                     text: String.fromCodePoint(0x00D7)
                     color: removeHover.hovered ? root.themeUrgent : root.themeDim
@@ -1591,6 +1608,7 @@ Item {
             spacing: Style.space(10)
 
             Text {
+              textFormat: Text.PlainText
               Layout.fillWidth: true
               text: "Remove " + (root.removeTarget ? root.removeTarget.name : "") + "?"
               color: root.themeFg
@@ -1600,6 +1618,7 @@ Item {
               elide: Text.ElideRight
             }
             Text {
+              textFormat: Text.PlainText
               Layout.fillWidth: true
               text: root.removeWhat === "game"
                 ? "This deletes the unpacked game folder, not the download. Enter takes the trash, Del deletes."
@@ -1665,6 +1684,7 @@ Item {
             spacing: Style.space(10)
 
             Text {
+              textFormat: Text.PlainText
               Layout.fillWidth: true
               text: (root.argsTarget ? root.argsTarget.name : "") + " — launch arguments"
               color: root.themeFg
@@ -1687,6 +1707,7 @@ Item {
               }
             }
             Text {
+              textFormat: Text.PlainText
               Layout.fillWidth: true
               text: "Added to the end of this game's own command line; empty removes them."
               color: root.themeDim

@@ -32,3 +32,6 @@ jobs:
 
       - name: A launched game with no window is reported
         run: bash bin/game-watch.sh --selftest
+
+      - name: Installer refuses a destination that is not GameShelf's
+        run: bash tests/install-selftest.sh

@@ -186,6 +186,9 @@ BarWidget {
       var name = root.passQueue[0] || ""
       if (exitCode !== 0 && name !== "") {
         root.passFails[name] = (root.passFails[name] || 0) + 1
+        // Name it on the first failure, drop it after the third (#6/#7): one
+        // failure followed by a clean scan must not pass silently.
+        root.scanError = "background pass " + name + " failed"
         if (root.passFails[name] >= 3) root.scanError = "background pass " + name + " keeps failing"
       }
       root.passRunning = false

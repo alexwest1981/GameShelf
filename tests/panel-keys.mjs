@@ -36,6 +36,7 @@ const bodies = {
   rows: block("readonly property var rows: {"),
   listedGames: block("readonly property var listedGames: {"),
   moveSelection: block("function moveSelection(delta) {"),
+  stateInfo: block("function stateInfo(game) {"),
   sectionStarts: block("function sectionStarts() {"),
   moveSection: block("function moveSection(delta) {"),
   hereSection: block("function hereSection() {"),
@@ -190,6 +191,13 @@ state.filter = "played:>1h";
 assert(listed().map((g) => g.name).join(",") === "Bravo", "played:>1h: " + listed().map((g) => g.name));
 state.filter = "played:<10m";
 assert(!listed().some((g) => g.name === "Bravo"), "played:<10m drops the long one");
+state.filter = "played:>=1h";
+assert(listed().some((g) => g.name === "Bravo"), "played:>=1h keeps the long one");
+state.filter = "played:<=10m";
+assert(!listed().some((g) => g.name === "Bravo"), "played:<=10m drops the long one");
+// #7: an unknown key: token is ignored, not a mystery empty list.
+state.filter = "foo:bar";
+assert(listed().length > 0, "an unknown token emptied the list");
 state.filter = "recent:7d";
 assert(listed().map((g) => g.name).join(",") === "Bravo", "recent:7d: " + listed().map((g) => g.name));
 state.filter = "never:";
@@ -416,6 +424,21 @@ console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filte
   assert(seen.filter((c) => c[0] === "rescan").length === 2, "Ctrl+R: " + JSON.stringify(seen));
 }
 
+// 17. One state mapping: running/gone disable launch, failed/gone colour the
+//     status urgent, an ordinary row is launchable. Driven on the shipped body.
+{
+  const info = new Function("game", bodies.stateInfo);
+  assert(info({}).launchable === true && info({}).urgent === false && info({}).busy === false,
+    "ordinary row: " + JSON.stringify(info({})));
+  const running = info({ state: "running" });
+  assert(running.busy === true && running.launchable === false, "running: " + JSON.stringify(running));
+  const failed = info({ state: "failed" });
+  assert(failed.urgent === true && failed.launchable === false, "failed: " + JSON.stringify(failed));
+  const gone = info({ state: "gone" });
+  assert(gone.launchable === false && gone.urgent === true, "gone: " + JSON.stringify(gone));
+  assert(info(null).launchable === true, "no game is launchable-shaped");
+}
+
 // 15. Grid jumps: Home/End land on the first/last card, PgUp/PgDn move three
 //     rows — the same jumps the filter field already gives the list view. The
 //     handlers are the shipped Keys.on*Pressed bodies, driven on a stub root
@@ -491,10 +514,16 @@ console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filte
     var name = root.passQueue[0] || ""
     if (exitCode !== 0 && name !== "") {
       root.passFails[name] = (root.passFails[name] || 0) + 1
+      root.scanError = "background pass " + name + " failed"
       if (root.passFails[name] >= 3) root.scanError = "background pass " + name + " keeps failing"
     }`);
-  for (let i = 0; i < 3; i++) { r2.passQueue = ["--classify"]; exitFn(r2, 1); }
+  // #7: named on the first failure, not only the third.
+  r2.passQueue = ["--classify"]; exitFn(r2, 1);
+  assert(r2.scanError === "background pass --classify failed", "first failure named: " + r2.scanError);
+  for (let i = 0; i < 2; i++) { r2.passQueue = ["--classify"]; exitFn(r2, 1); }
   assert(r2.passFails["--classify"] === 3, "failures counted: " + JSON.stringify(r2.passFails));
+  assert(r2.scanError === "background pass --classify keeps failing",
+    "three failures named: " + r2.scanError);
   r2.passQueue = [];
   kickFn(r2, passProc, { pendingClassification: 1 });
   assert(r2.passQueue.length === 0, "a thrice-failed pass requeued itself");

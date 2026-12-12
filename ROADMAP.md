@@ -337,6 +337,122 @@ Same shape. Everything below lands on `feat/ten-improvements`; `main` at
       *Done:* self-test — pinned-but-absent prints the warning and exits 1;
       pinned-and-present still marks it chosen.
 
+## The ten after that (2026-12-12, fifth round)
+
+Same shape, on `feat/fifth-ten`: `main` at `5ef8d7c` stays frozen for
+marketplace issue #18034 (retargeted there today).
+
+- [x] **1. The sizes lookup in `scan()` must read `folder` too.**
+      Round four (#2) made `game_dirs()` measure a row's own `folder`, but the
+      display lookup still only tried `row_game_dir()` and the prefix — a
+      shortcut row outside `~/Games` is measured and never shown.
+      *Done:* fixture shortcut row gets `bytes` from the cache entry keyed by
+      its `folder`.
+- [x] **2. `.desktop` rows carry their folder.**
+      `Path=` (the entry's working directory) or the exe's own directory
+      becomes `folder`, so Open folder works there like everywhere else.
+      *Done:* fixture entry with `Path=` yields `folder` on the row.
+- [x] **3. Lutris yml values are unquoted.**
+      `name: 'Quoted: Title'` keeps its quotes today, and an `exe:` path with a
+      colon-space breaks the same way. Strip one layer of surrounding single
+      or double quotes from `name`/`slug`/`exe`/`runner`.
+      *Done:* fixture with quoted name and exe yields a clean title and a
+      working launch.
+- [x] **4. Heroic `_titles` accepts the list form.**
+      An `installed.json` that is a bare list of entries falls through to
+      `entries = []` silently. Accept `[ {...}, ... ]` like the sideload dict.
+      *Done:* fixture list-form library yields its rows.
+- [x] **5. `scan_shortcuts` dedupes by appid across roots.**
+      The same `shortcuts.vdf` reachable under both Steam roots yields one row
+      per appid, not two — first root wins, like Steam libraries.
+      *Done:* fixture with the same appid in both roots yields one row.
+- [x] **6. `played:` takes `>=`/`<=` like `size:` does.**
+      The panel filter parses only `>`/`<` for played while size takes all
+      four; unify the operator set.
+      *Done:* panel test — `played:>=1h` matches a 1h01m row, `played:<=10m`
+      does not.
+- [x] **7. An unknown `prefix:` token is not a mystery empty list.**
+      `foo:bar` falls through to free text, matches nothing, and the panel
+      silently shows zero rows. An unknown `key:` token is ignored (the rest
+      of the filter still applies) instead.
+      *Done:* panel test — `foo:bar` alone shows the unfiltered list.
+- [x] **8. The Steam name fallback only refuses tool-shaped names.**
+      With no `installdir` slug, `NOT_A_GAME`'s `^proton\b` eats a game called
+      "Proton Racing Club". The fallback refuses only `Proton - Experimental`,
+      `Proton <n>` and the exact runtime names.
+      *Done:* fixture manifest without installdir named "Proton Racing Club"
+      shows; "Proton - Experimental" without installdir does not.
+- [x] **9. The watch poll follows any post-baseline process, not one name.**
+      `game-watch.sh` polls for the start-time `newproc` comm; a game whose
+      process changes name (launcher → real binary) loses the proc signal.
+      Poll for "a process that was not in the baseline list" instead.
+      *Done:* self-test scenario where the comm changes mid-watch still counts
+      played time.
+- [x] **10. A row whose binary vanished says so instead of looking launchable.**
+      A desktop/shortcut row whose `launch[0]` no longer exists is greyed by
+      the scanner (`state`/`status`), not a button that does nothing.
+      *Done:* fixture desktop entry whose binary is deleted after scan yields
+      a row with a status, not a launch.
+
+## The ten after that (2026-12-12, sixth round)
+
+Same shape, still on `feat/fifth-ten`: `main` at `5ef8d7c` stays frozen for
+marketplace issue #18034.
+
+- [x] **1. The panel greys `gone` rows.**
+      The scanner marks a row whose binary is gone (`state=gone` + status, fifth
+      round #10) but `Panel.qml` never reads it: the row still looks launchable.
+      A `gone` row shows its status and its launch affordance is disabled.
+      *Done:* panel test — a `gone` row's `buttonFor`-equivalent state is
+      disabled and its status text is the scanner's.
+- [x] **2. `read_vdf` skips unknown types instead of stopping.**
+      One uint64/float entry mid-file currently drops every shortcut after it.
+      Skip the value's bytes (uint64/int64/float = 8, pointer = 4 on the types
+      Valve emits) and keep walking.
+      *Done:* fixture with a uint64 entry between two shortcuts yields both.
+- [x] **3. `scan_desktop` dedupes by gid, not only by path.**
+      The same stem in two dirs (user apps + flatpak exports) yields two rows
+      with one `desktop:<stem>` id. First dir wins, like shortcuts.
+      *Done:* fixture with the same stem in two dirs yields one row.
+- [x] **4. `install.sh --check` reports drift without writing.**
+      `--dry-run` says what *would* happen; `--check` compares the destination
+      against the repo files *now* and exits non-zero on any difference —
+      the post-`git pull` question.
+      *Done:* sandboxed HOME — matching destination exits 0, edited file
+      exits 1 naming it, nothing written either way.
+- [x] **5. README Known limits stops describing fixed things as limits.**
+      LaunchOptions, the starter choice, `.exe` under Proton and the archive
+      readers are all handled now; the section still reads as if they were not.
+      Rewrite as behaviour notes, keep the real limits (media libraries, the
+      top-level starter rule, install-is-a-guess).
+      *Done:* no Known-limits bullet names a behaviour the code has.
+- [x] **6. One place says what each `state` means in the panel.**
+      `failed`/`running`/`gone` are read in separate spots; a single mapping
+      (state → button enabled?, colour, label) so the next state cannot be
+      half-wired.
+      *Done:* panel test drives all three states through the mapping.
+- [x] **7. The bar names a pass failure on the first failure.**
+      `passFails` only surfaces in `scanError` at three; one failure followed
+      by a clean scan is invisible. Name it at one, keep dropping at three.
+      *Done:* harness — one failed exit sets the error text.
+- [x] **8. `--sizes` also measures the prefix's `pfx` separately.**
+      An installed row shows one number for the whole prefix including saves
+      under `drive_c`. The row carries `prefixBytes` (the `pfx` share) beside
+      `bytes`, so "what does the game take?" has its own answer.
+      *Done:* fixture prefix with a `pfx` subdir yields both numbers, and a
+      prefix without one yields only `bytes`.
+- [x] **9. Heroic rows name the runner the way Steam names its library.**
+      Steam detail carries the library when there are several; Heroic detail
+      is the bare runner. With more than one Heroic source present, detail
+      becomes `sideload · legendary`-style per row (its own runner, kept).
+      *Done:* fixture with two Heroic sources — detail still names the row's
+      own runner (regression guard for the existing shape).
+- [x] **10. The watch poll runs faster for the first minute.**
+      `GAMESHELF_WATCH_POLL` is a flat 30 s, so a sub-minute session rounds
+      badly. Poll every 5 s for the first minute, then the configured rate.
+      *Done:* self-test scenario proves the early polls happen (call count
+      rises within the first minute) and the later ones still end the watch.
+
 ## Where the line is
 
 - **Not doing:** removing dead shortcuts from `shortcuts.vdf` (Steam's file, needs

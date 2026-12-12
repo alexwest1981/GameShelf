@@ -106,9 +106,37 @@ BarWidget {
       var data = JSON.parse(String(text).trim())
       root.games = data.games || []
       root.scanError = (data.errors && data.errors.length > 0) ? data.errors.join("; ") : ""
+      // The bar owes the same background passes the panel does: without them a
+      // fresh download has no row until the panel is opened once.
+      root.kickPasses(data)
     } catch (e) {
       root.scanError = "scan produced no JSON"
     }
+  }
+
+  // One pass at a time, in the order they matter: classify changes the count,
+  // sizes and covers only dress rows. The scanner's own flock keeps a pass
+  // the panel started from running twice.
+  property var passQueue: []
+  property bool passRunning: false
+
+  function kickPasses(data) {
+    var want = []
+    if (data.pendingClassification > 0) want.push("--classify")
+    if (data.sizeStale > 0) want.push("--sizes")
+    if (data.pendingCovers > 0) want.push("--covers")
+    if (data.compatStale > 0) want.push("--compat")
+    for (var i = 0; i < want.length; i++) {
+      if (root.passQueue.indexOf(want[i]) < 0) root.passQueue.push(want[i])
+    }
+    root.nextPass()
+  }
+
+  function nextPass() {
+    if (root.passRunning || root.passQueue.length === 0) return
+    root.passRunning = true
+    passProc.command = ["python3", root.helper, root.passQueue[0], root.optionsJson()]
+    passProc.running = true
   }
 
   function rescan() {
@@ -126,6 +154,17 @@ BarWidget {
     }
     onExited: function(exitCode) {
       if (exitCode !== 0) root.scanError = "scan failed (exit " + exitCode + ")"
+    }
+  }
+
+  Process {
+    id: passProc
+    running: false
+    onExited: function(exitCode) {
+      root.passRunning = false
+      root.passQueue.shift()
+      if (root.passQueue.length === 0) root.rescan()
+      else root.nextPass()
     }
   }
 

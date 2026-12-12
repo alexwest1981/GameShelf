@@ -174,6 +174,38 @@ state.filter = "size:";
 assert(listed().length === 0, "an empty size: matches nothing rather than everything");
 state.filter = "";
 
+// 5d. The wider floor: played:, recent:, never:, engine:, compat:, action: —
+//     every token answers from what the row already carries, and a row with no
+//     number matches neither direction, exactly like size:.
+state.games[0].played = 7200;            // Bravo, 2h
+state.games[0].lastPlayed = Date.now() / 1000;
+state.games[1].played = 300;             // Alpha, 5m
+state.games[1].lastPlayed = Date.now() / 1000 - 20 * 86400;
+state.games[2].engine = "wine";          // Desk
+state.games[2].compat = { tier: "borked", total: 3 };
+state.filter = "played:>1h";
+assert(listed().map((g) => g.name).join(",") === "Bravo", "played:>1h: " + listed().map((g) => g.name));
+state.filter = "played:<10m";
+assert(!listed().some((g) => g.name === "Bravo"), "played:<10m drops the long one");
+state.filter = "recent:7d";
+assert(listed().map((g) => g.name).join(",") === "Bravo", "recent:7d: " + listed().map((g) => g.name));
+state.filter = "never:";
+assert(!listed().some((g) => g.name === "Bravo" || g.name === "Alpha"),
+  "never: drops both played rows: " + listed().map((g) => g.name));
+state.filter = "engine:wine";
+assert(listed().map((g) => g.name).join(",") === "Desk", "engine:wine: " + listed().map((g) => g.name));
+state.filter = "compat:borked";
+assert(listed().map((g) => g.name).join(",") === "Desk", "compat:borked: " + listed().map((g) => g.name));
+state.filter = "compat:unknown";
+assert(!listed().some((g) => g.name === "Desk"), "compat:unknown drops the verdicted row");
+assert(listed().length === 4, "compat:unknown keeps the verdictless: " + listed().map((g) => g.name));
+state.filter = "action:unpack";
+assert(listed().length === 0, "no unpack rows in this list");
+state.filter = "";
+delete state.games[0].played; delete state.games[0].lastPlayed;
+delete state.games[1].played; delete state.games[1].lastPlayed;
+delete state.games[2].engine; delete state.games[2].compat;
+
 // 6. Enter presses the row's own button on a row that has nothing to play
 //    (Unpack, Install, Remove archive) instead of doing nothing.
 state.filter = "";

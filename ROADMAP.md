@@ -46,6 +46,76 @@ Status: `[ ]` planned · `[~]` dropped (with the reason on the line) · `[x]` do
       would. Own file (`args.json`) so the engine store keeps its shape. A launcher
       row takes none: arguments appended to a `steam://` URL are arguments to nothing.
 
+## The next ten (from Known limits and the panel's own gaps)
+
+Written 2026-12-12. Each item names the file and function it lands in and the
+measurement/check that decides it. Everything below is on
+`feat/ten-improvements`; `main` at `8adcd7e` stays frozen for marketplace
+issue #18034 until that verification closes.
+
+- [x] **1. Respect a Steam shortcut's `LaunchOptions`.** README's known limit:
+      `scan_shortcuts()` never reads the field. `shlex`-split it and append the
+      words *after* the executable in argv (never before: `game-wine.sh` treats
+      a leading `-` as its own flag); broken quotes drop the options, not the row.
+      *Done:* a fixture shortcut with `-windowed -dx11` yields that argv for both
+      the native and the `.exe` row; a quoted arg with spaces survives as one word.
+- [x] **2. A wider filter language.** `visibleGames` in `Panel.qml` answers only
+      substring, `src:` and `size:`. Add `played:>1h`, `recent:7d` / `never:`,
+      `engine:wine`, `compat:borked` / `compat:unknown`, `action:unpack` — every
+      token already on the row, no new scan field.
+      *Done:* `tests/panel-keys.mjs` covers each token, including `compat:unknown`
+      matching only rows with no verdict.
+- [x] **3. Source toggles in the panel.** Only folders, hidden ids and view are
+      settable without a terminal; `sources` is not. Chips beside the Folders
+      row write through the same `omarchy bar set` path as `setFolders`/
+      `setHidden`, update `optionsJson` and rescan.
+      *Done:* turning Steam off drops its section, survives a shell restart, and
+      the bar count recounts without a terminal.
+- [x] **4. See and un-hide hidden rows.** Hide exists; the way back is the CLI.
+      A "Hidden (n)" control opens an overlay over one extra scan run with
+      `hidden` removed (the main list is untouched), with Unhide per row and
+      Unhide all.
+      *Done:* a hidden game returns to the list without a terminal.
+- [x] **5. Background passes from the bar, not only the panel.** `--classify`,
+      `--sizes`, `--covers` and `--compat` start only when the panel opens, so
+      the bar count can miss a download until then. `BarWidget.qml` runs them
+      sequentially when its scan reports pending work; a `flock` in each
+      pass mode keeps panel and bar from running the same pass twice.
+      *Done:* a fresh archive gets its row and the count updates with the panel
+      closed; two simultaneous passes still run once.
+- [x] **6. Measure and remove installed prefixes.** `--sizes` measures only
+      folders under the games dir, and Remove game exists only for unpacked
+      folders. An installer's prefix (`--in` on the row) gets measured too, its
+      bytes for `size:` and the size column, and a `removePrefix` behind the same
+      strict-descendant guard in `game-setup.sh` (the wine dir, never its root;
+      the dialog warns that saves in `drive_c` go with it).
+      *Done:* self-test refuses the wine root, removes one prefix child.
+- [x] **7. Native Linux starters without a `.sh`.** `STARTER` (archive rule) and
+      `LAUNCHER` (folder walk) both miss a bare `Game.x86_64`. Add `.x86_64` /
+      `.linux` to both, ranked below `start.n`.
+      *Done:* a zip holding only `Game.x86_64` classifies as a game and launches
+      after unpack; a `.so`-only pack still classifies as not a game.
+- [x] **8. Parse `.desktop` Exec properly.** `scan_desktop()` takes the first
+      token and always launches via `gio`, so quotes, `env VAR=…`, field codes
+      (`%U`) and a dead `TryExec` all misbehave. `shlex`-split, drop field
+      codes, respect `TryExec`, launch the binary directly when it exists
+      (gio fallback otherwise) — which also earns those rows the Args button.
+      *Done:* `Exec=env FOO=1 "/opt/My Game/run" --fullscreen %U` yields a clean
+      argv in the fixture; `TryExec` pointing nowhere drops the row.
+- [x] **9. Choose the starter per folder.** `walk_launchers()` yields only the
+      best starter (the `ponytail:` ceiling in its docstring, and a README known
+      limit). Return the candidates, keep a per-folder override in
+      `starters.json` (the `engines.json` pattern, a `--starter` CLI), and cycle
+      it from the row when a folder has more than one candidate.
+      *Done:* `start.n.sh` + `start.e-w.sh` in one folder can be flipped to the
+      Wine starter and it sticks; a deleted override target falls back to auto.
+- [x] **10. Refuse path-traversal entries before unpacking.** `unpack_into()`
+      in `bin/game-setup.sh` extracts blind. List the names first (the scanner's
+      `archive_names` logic ported to the shell) and refuse any absolute path or
+      `..` component with state `failed`, before anything is written.
+      *Done:* a zip with a `../evil` entry leaves nothing outside the staging
+      folder; a normal repack still unpacks.
+
 ## Where the line is
 
 - **Not doing:** removing dead shortcuts from `shortcuts.vdf` (Steam's file, needs

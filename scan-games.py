@@ -75,7 +75,7 @@ NOT_A_GAME = re.compile(r"steam linux runtime|proton|^steamworks", re.I)
 # A file that looks like something you double-click to play. Note there is no
 # bare ".sh" case: a repack folder is full of helper scripts (actions.sh,
 # patch.sh) that would each become a "game".
-LAUNCHER = re.compile(r"^(start|run|launch|play|game)|\.(AppImage|run)$", re.I)
+LAUNCHER = re.compile(r"^(start|run|launch|play|game)|.*\.(AppImage|run|x86_64|linux)$", re.I)
 SKIP_FILE = re.compile(
     r"\.(so|dll|py|desktop|txt|md|json|log|bat|zip|7z|tar|gz|md5|sha1|sha256|sfv)$"
     r"|install|setup|uninstall|patch|update|config|fix|readme|actions|library",
@@ -105,7 +105,7 @@ GAME_SETUP = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "g
 # Godot .pck, an Unreal .pak. Measured on this box: 15 of 16 flagged archives in
 # ~/Downloads were games, and no asset pack was flagged.
 ARCHIVE = re.compile(r"\.(rar|zip|7z)$", re.I)
-STARTER = re.compile(r"\.(exe|AppImage|pck|pak)$|_data/", re.I)
+STARTER = re.compile(r"\.(exe|AppImage|pck|pak|x86_64|linux)$|_data/", re.I)
 # Something you run once to get a game: FitGirl/KaOs/Vanya repacks, a GOG setup.
 INSTALLER = re.compile(r"(^|[\s._-])(setup|install|installer)", re.I)
 ARCHIVE_TIMEOUT = 60   # seconds to list one archive: a cold 16 GB rar takes ~20,
@@ -261,12 +261,27 @@ def scan_shortcuts(opts, home, hidden):
                     "detail": "Steam shortcut · " + (os.path.basename(exe) or name),
                     "launch": [exe],        # a native shortcut runs as it is
                 }
+                # Steam's own per-shortcut options ride behind the executable,
+                # never in front of it: game-wine.sh reads a leading "-" as its
+                # own flag. Broken quotes drop the options, not the row.
+                opts_words = []
+                raw_opts = str(entry.get("LaunchOptions") or "").strip()
+                if raw_opts:
+                    try:
+                        opts_words = shlex.split(raw_opts)
+                    except ValueError:
+                        opts_words = []
                 if exe.lower().endswith(".exe"):
                     # A shortcut's default engine is Steam's own pick, read from
                     # config.vdf; Steam cannot launch the id itself (measured:
                     # Unknown GameID type), so the build runs the game.
                     row["launch"], row["engine"], row["engineChoice"] = engine_row(
-                        engines, compat, gid, exe, default="steam")
+                        engines, compat, gid, exe, default="steam",
+                        extra=tuple(opts_words))
+                elif opts_words:
+                    row["launch"] = [exe] + opts_words
+                if opts_words:
+                    row["detail"] += " · " + raw_opts
                 games.append(row)
     return games, gone
 
@@ -327,14 +342,49 @@ def scan_desktop(opts, hidden):
             gid = f"desktop:{stem}"
             if gid in hidden:
                 continue
-            binary = os.path.basename(command.group(1).split()[0])
+            # TryExec names a program that must exist for the entry to mean
+            # anything; an entry pointing at nothing is not a game we can start.
+            tryexec = re.search(r"^TryExec=(.+)$", text, re.M)
+            if tryexec:
+                prog = tryexec.group(1).strip()
+                if "/" in prog:
+                    if not os.path.isfile(prog):
+                        continue
+                elif not shutil.which(prog):
+                    continue
+            # Exec is a miniature shell line: quotes group, %u/%U/%f/%F/%i are
+            # field codes a game never needs files for, and env VAR=… prefixes
+            # must be peeled off so the binary is the thing we launch (and the
+            # thing the Args button appends to).
+            argv = []
+            try:
+                argv = [w for w in shlex.split(command.group(1))
+                        if w not in ("%u", "%U", "%f", "%F", "%i", "%%")]
+            except ValueError:
+                argv = []
+            env = []
+            while argv and (argv[0] == "env" or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0])):
+                if argv[0] == "env":
+                    argv.pop(0)
+                else:
+                    env.append(argv.pop(0))
+            if not argv:
+                continue
+            binary = os.path.basename(argv[0])
+            # Direct argv when the program is there (absolute path, or on PATH);
+            # gio stays the fallback for entries that only a helper knows how
+            # to start (a Flatpak export, a wrapper script).
+            head = argv[0]
+            direct = os.path.isabs(head) and os.path.exists(head)
+            if not direct and "/" not in head and shutil.which(head):
+                direct = True
+            launch = (["env"] + env + argv) if (direct and env) else argv if direct else ["gio", "launch", path]
             entry = {
                 "id": gid,
                 "name": name.group(1).strip(),
                 "source": "desktop",
                 "detail": binary,
-                # gio launches by file path and handles Flatpak exports alike.
-                "launch": ["gio", "launch", path],
+                "launch": launch,
             }
             # The entry's own Icon= is either a path or a theme name; the panel
             # resolves the name itself.
@@ -522,11 +572,23 @@ def cached_walk(root, build, cache):
     if stamp is None:
         return []
     hit = cache.get(key) or {}
-    if hit.get("m") == stamp and "w" in hit:
+    if hit.get("m") == stamp and "w" in hit and ok_shape(build, hit["w"]):
         return hit["w"]
     got = [list(item) if isinstance(item, tuple) else item for item in build(path)]
     cache[key] = {"m": stamp, "w": got}
     return got
+
+
+def ok_shape(build, rows):
+    """Does a cached walk still match what build() yields today?
+
+    A walk cached by an older scanner (two fields where three are read now)
+    is a cold walk waiting to happen, not an error: rebuild it once and the
+    file rewrites itself.
+    """
+    if build is walk_launchers:
+        return all(len(r) == 3 for r in rows)
+    return True
 
 
 def game_removal(opts, dest):
@@ -540,6 +602,35 @@ def game_removal(opts, dest):
         return None
     home_dir = games_dir(opts)
     if real == home_dir or not (real + "/").startswith(home_dir + "/"):
+        return None
+    return {"trash": [GAME_SETUP, "remove", real, "--trash"],
+            "delete": [GAME_SETUP, "remove", real, "--delete"]}
+
+
+def wine_dir(opts):
+    """Where game-wine.sh keeps one prefix per installed game.
+
+    Mirrors game-wine.sh's own default so the scanner can name a prefix folder
+    it is allowed to measure and (through game-setup.sh) remove.
+    """
+    env = os.environ.get("GAMESHELF_WINE_DIR")
+    if env:
+        return os.path.realpath(env)
+    return os.path.realpath(os.path.join(home_of(opts), ".local", "share",
+                                          "gameshelf", "wine"))
+
+
+def prefix_removal(opts, prefix):
+    """Trash-or-delete argv for an installer's prefix, or None when not ours.
+
+    Only a strict child of the wine dir can be named: the root holds every
+    other game's prefix, and deleting it would take them all with it.
+    """
+    real = os.path.realpath(str(prefix or ""))
+    if not real or not os.path.isdir(real):
+        return None
+    root = wine_dir(opts)
+    if real == root or not (real + "/").startswith(root + "/"):
         return None
     return {"trash": [GAME_SETUP, "remove", real, "--trash"],
             "delete": [GAME_SETUP, "remove", real, "--delete"]}
@@ -603,7 +694,24 @@ def game_dirs(games, opts):
         folder = row_game_dir(g, opts)
         if folder:
             by_dir.setdefault(folder, set()).add(str(g.get("name")))
-    return {d for d, names in by_dir.items() if len(names) == 1 and os.path.isdir(d)}
+    folders = {d for d, names in by_dir.items() if len(names) == 1 and os.path.isdir(d)}
+    # An installer's prefix is a folder like any other for du's purposes: it is
+    # where the disk went, and the row only names it through --in.
+    for g in games:
+        rem = prefix_removal(opts, prefix_of(g))
+        if rem:
+            folders.add(os.path.realpath(prefix_of(g)))
+    return folders
+
+
+def prefix_of(game):
+    """The prefix an installed row runs in: the value after --in, or ""."""
+    argv = game.get("launch") or []
+    if "--in" in argv:
+        at = argv.index("--in")
+        if at + 1 < len(argv) and isinstance(argv[at + 1], str):
+            return argv[at + 1]
+    return ""
 
 
 def sizes_pass(opts):
@@ -682,16 +790,17 @@ def merge_titles(games):
 
 
 def walk_launchers(root, depth=DEPTH):
-    """Yield (rank, path) for the best starter in each folder below root.
+    """Yield (rank, path, candidates) for the best starter in each folder.
 
-    ponytail: one row per directory, so a repack that ships both a native and a
-    Wine starter (start.n.sh / start.e-w.sh) yields one game, not two. Prefer
-    the native one; add a per-folder override if that ever guesses wrong.
+    One row per directory, so a repack that ships both a native and a Wine
+    starter (start.n.sh / start.e-w.sh) yields one game, not two. The native
+    one wins by rank; the other candidates ride along so the panel can offer
+    the folder's own choice (starters.json) instead of guessing.
     """
     root = os.path.expanduser(root)
     if not os.path.isdir(root):
         return
-    found = {}
+    cands = {}
     stack = [(root, 0)]
     while stack:
         path, level = stack.pop()
@@ -699,26 +808,27 @@ def walk_launchers(root, depth=DEPTH):
             entries = list(os.scandir(path))
         except OSError:
             continue
-        best = None
+        here = []
         for e in entries:
             if e.is_dir(follow_symlinks=False):
                 if level + 1 < depth and not e.name.startswith("."):
                     stack.append((e.path, level + 1))
                 continue
             rank = launcher_rank(e)
-            if rank is not None and (best is None or rank < best[0]):
-                best = (rank, e.path)
-        if best and os.path.dirname(best[1]) != os.path.realpath(root):
-            found[os.path.dirname(best[1])] = best
+            if rank is not None:
+                here.append((rank, e.path))
+        if here and os.path.dirname(here[0][1]) != os.path.realpath(root):
+            cands[os.path.dirname(here[0][1])] = sorted(here)
     # The .exe a repack keeps under files/game-root is the same game as the
     # start.e-w.sh above it, so a rung only survives when no ancestor folder
     # already has a starter at least as good.
-    for d in sorted(found):
-        rank, path = found[d]
-        if any(d != k and d.startswith(k.rstrip("/") + "/") and found[k][0] <= rank
-               for k in found):
+    for d in sorted(cands):
+        ranked = cands[d]
+        rank, path = ranked[0]
+        if any(d != k and d.startswith(k.rstrip("/") + "/") and cands[k][0][0] <= rank
+               for k in cands):
             continue
-        yield rank, path
+        yield rank, path, [p for _, p in ranked]
 
 
 def _folder_title(path):
@@ -1046,6 +1156,36 @@ def set_engine(opts, gid, engine):
     return engines
 
 
+def starters_path(opts):
+    return os.path.join(os.path.dirname(state_dir(opts)), "starters.json")
+
+
+def starter_overrides(opts):
+    """{folder: starter path}: the folder's own pick over the rank's guess."""
+    try:
+        with open(starters_path(opts)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def set_starter(opts, folder, path):
+    """One folder's starter, or "" for the rank's guess. Same shape as engines."""
+    store = os.path.join(os.path.dirname(state_dir(opts)), "starters.json")
+    picks = starter_overrides(opts)
+    folder = os.path.realpath(str(folder or ""))
+    if not path:
+        picks.pop(folder, None)
+    else:
+        picks[folder] = os.path.realpath(str(path))
+    os.makedirs(os.path.dirname(store), exist_ok=True)
+    with open(store + ".tmp", "w") as f:
+        json.dump(picks, f, indent=0, sort_keys=True)
+    os.replace(store + ".tmp", store)
+    return picks
+
+
 def vdf_block(text, key):
     """The inside of `"key" { ... }` in a text VDF file, braces balanced."""
     m = re.search(r'"%s"\s*\{' % re.escape(key), text)
@@ -1115,7 +1255,7 @@ def steam_compat(opts):
     return tools
 
 
-def engine_row(engines, compat, gid, exe, default="proton", extra=()):
+def engine_row(engines, compat, gid, exe, default="proton", extra=(), prefix=""):
     """The start argv, the engine it ended up as, and what the user picked.
 
     auto keeps what the row would do anyway: a bare .exe from a folder runs under
@@ -1123,6 +1263,11 @@ def engine_row(engines, compat, gid, exe, default="proton", extra=()):
     anything this plugin produced. steam asks Steam's own mapping for a shortcut's
     appid and falls back to Proton when it has nothing — which is where a
     shortcut's default lands.
+
+    prefix is a game-wine.sh flag (--in <dir>) and belongs in front of the
+    executable; extra is the game's own arguments — a shortcut's
+    LaunchOptions — and belongs behind it, because game-wine.sh reads
+    anything before the executable as its own flag.
     """
     choice = (engines.get(gid) or "auto").lower()
     engine = default if choice == "auto" else choice
@@ -1131,14 +1276,15 @@ def engine_row(engines, compat, gid, exe, default="proton", extra=()):
         build = compat.get(gid.split(":", 1)[1]) if gid.startswith("shortcut:") else ""
         if not build:
             engine = "proton"       # Steam has no answer for this one
+    pre = ("--in", prefix) if prefix else ()
     if engine == "wine":
-        argv = [WINE_RUN, *extra, exe]
+        argv = [WINE_RUN, *pre, exe, *extra]
     elif engine == "steam":
         # The env prefix is a cheap way to say "this build, not the newest one";
         # game-wine.sh already honours GAMESHELF_PROTON.
-        argv = ["env", "GAMESHELF_PROTON=" + build, WINE_RUN, "--proton", *extra, exe]
+        argv = ["env", "GAMESHELF_PROTON=" + build, WINE_RUN, "--proton", *pre, exe, *extra]
     else:
-        argv = [WINE_RUN, "--proton", *extra, exe]
+        argv = [WINE_RUN, "--proton", *pre, exe, *extra]
     return argv, engine, choice
 
 
@@ -1164,16 +1310,39 @@ def clean_title(name):
 
 
 def first_game(root):
-    """The starter the folder walk likes best under root, or None.
+    """The starter the folder walk likes best under root, as (path, candidates).
 
     Resolved like every other path this module reports: ids, known_dirs and the
     folder rows all use realpath, so a symlinked temp or game folder cannot give
     the same file two names.
     """
-    for rank, path in walk_launchers(root, depth=DEPTH + 2):
+    for rank, path, cands in walk_launchers(root, depth=DEPTH + 2):
         if rank < 5:
-            return os.path.realpath(path)
-    return None
+            return os.path.realpath(path), [os.path.realpath(c) for c in cands]
+    return None, []
+
+
+def launcher_rank_picked(picked, cands, default):
+    """The rank of the folder's chosen starter, or the rank it replaced."""
+    base = os.path.basename(picked)
+    for c in cands:
+        if os.path.basename(c) == base:
+            return launcher_rank_from_name(base)
+    return default
+
+
+def launcher_rank_from_name(name):
+    """launcher_rank() for a bare name (no DirEntry to ask)."""
+    lower = name.lower()
+    if lower.endswith(".exe"):
+        if INSTALLER.search(name) and not re.search(r"unins|redist|crash|dxsetup|vc_redist", name, re.I):
+            return 5
+        return None if NOT_THE_GAME.search(name) else 4
+    if SKIP_FILE.search(name) or not LAUNCHER.search(name):
+        return None
+    return 0 if re.match(r"(?i)start\.n", name) else \
+           1 if name.endswith(".AppImage") else \
+           2 if re.match(r"(?i)start", name) else 3
 
 
 def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
@@ -1186,6 +1355,7 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
     # Read once per scan, not once per row: a hundred rows must not re-parse
     # Steam's config a hundred times.
     engines, compat = engine_overrides(opts), steam_compat(opts)
+    starters = starter_overrides(opts)
     for folder in folder_list(opts):
 
         # A download keeps a row of its own: before unpacking it is all that
@@ -1229,7 +1399,7 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
                 row["status"] = (failure_status(state, "Unpack") if state.get("error")
                                  else "Unpack was interrupted — press Unpack to retry")
             elif state.get("state") == "ready":
-                starter = first_game(state.get("dest") or "")
+                starter, starter_cands = first_game(state.get("dest") or "")
                 row["action"] = "Remove archive"
                 del row["run"]
                 # Remove archive asks the panel for trash-or-delete, so the row
@@ -1248,9 +1418,19 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
                     row["launch"], row["engine"], row["engineChoice"] = engine_row(
                         engines, compat, row["id"], starter)
                     row["detail"] = "Unpacked · " + starter.replace(home, "~")
+                    if len(starter_cands) > 1:
+                        row["starters"] = starter_cands
+                        row["starterFolder"] = os.path.dirname(starter)
             games.append(row)
 
-        for rank, starter in cached_walk(folder, walk_launchers, walk):
+        for rank, starter, cands in cached_walk(folder, walk_launchers, walk):
+            # The folder's own pick wins over the rank, when it still exists:
+            # a deleted override target is a stale guess, not an instruction.
+            folder_dir = os.path.dirname(os.path.realpath(starter))
+            picked = starters.get(folder_dir)
+            if picked and os.path.basename(picked) in [os.path.basename(c) for c in cands]:
+                starter = picked
+                rank = launcher_rank_picked(starter, cands, rank)
             real = os.path.realpath(starter)
             gid = "file:" + real
             if gid in hidden:
@@ -1286,7 +1466,7 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
                             "detail": "Installed · " + exe.replace(home, "~"),
                         }
                         row["launch"], row["engine"], row["engineChoice"] = engine_row(
-                            engines, compat, gid, exe, extra=("--in", prefix))
+                            engines, compat, gid, exe, prefix=prefix)
                         games.append(row)
                 else:
                     row = {
@@ -1327,7 +1507,10 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
                 }
                 row["launch"], row["engine"], row["engineChoice"] = engine_row(
                     engines, compat, gid, real)
-                row["detail"] = row["engine"].capitalize() + " \u00b7 " + row["detail"]
+                row["detail"] = row["engine"].capitalize() + " · " + row["detail"]
+                if len(cands) > 1:
+                    row["starters"] = [os.path.realpath(c) for c in cands]
+                    row["starterFolder"] = folder_dir
                 games.append(row)
                 continue
             # A repack that lost its exec bits in the unpack still starts: a
@@ -1336,13 +1519,17 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
             launch = [real]
             if real.endswith((".sh", ".run")) and not os.access(real, os.X_OK):
                 launch = ["bash", real]
-            games.append({
+            row = {
                 "id": gid,
                 "name": name or real,
                 "source": "folders",
                 "detail": real.replace(home, "~"),
                 "launch": launch,
-            })
+            }
+            if len(cands) > 1:
+                row["starters"] = [os.path.realpath(c) for c in cands]
+                row["starterFolder"] = folder_dir
+            games.append(row)
     return games, pending
 
 
@@ -1668,6 +1855,8 @@ def scan(opts):
     sizes = sizes_cache(opts)
     for g in games:
         entry = sizes.get(row_game_dir(g, opts)) or {}
+        if entry.get("b") is None and prefix_of(g):
+            entry = sizes.get(os.path.realpath(prefix_of(g))) or entry
         if entry.get("b") is None:
             continue
         g["bytes"] = int(entry["b"])
@@ -1709,6 +1898,12 @@ def scan(opts):
                 folder = argv[at + 1]
         if folder and os.path.isdir(folder):
             g["folder"] = folder
+        # The prefix behind an installed row is deletable the same way an
+        # unpacked folder is: it is ours, a strict child of the wine dir, and
+        # the row says so only when the guard agrees.
+        rem = prefix_removal(opts, prefix_of(g))
+        if rem:
+            g["removePrefix"] = rem
     # Launch arguments per game, appended to the row's own argv. A launcher row
     # (steam://, xdg-open, gtk-launch) takes none of ours: Steam owns that one.
     overrides = args_overrides(opts)
@@ -1815,6 +2010,8 @@ def selftest():
                 blob += b"\x01Exe\x00" + entry["exe"].encode() + b"\x00"
             if "appid" in entry:
                 blob += b"\x02appid\x00" + entry["appid"].to_bytes(4, "little")
+            if "opts" in entry:
+                blob += b"\x01LaunchOptions\x00" + entry["opts"].encode() + b"\x00"
             blob += b"\x08"
         return blob + b"\x08"
 
@@ -1827,7 +2024,7 @@ def selftest():
     open(tiny, "w").write("MZ")
     open(nomap, "w").write("MZ")
     open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
-        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654},
+        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654, "opts": "-windowed -dx11"},
         {"name": "No appid at all"},   # nothing to launch with: must be skipped
         # A shortcut outlives its file: this one must not become a dead row.
         {"name": "Gone Game.exe", "exe": f"{tmp}/shortcut-exes/Nowhere.exe", "appid": 111222},
@@ -1936,7 +2133,7 @@ def selftest():
     # config.vdf), run by this repo's Proton because Steam cannot launch the id.
     experimental = f"{common}/Proton - Experimental"
     assert ids["shortcut:987654"]["launch"] == ["env", "GAMESHELF_PROTON=" + experimental,
-                                                WINE_RUN, "--proton", tiny], ids["shortcut:987654"]
+                                                WINE_RUN, "--proton", tiny, "-windowed", "-dx11"], ids["shortcut:987654"]
     assert ids["shortcut:987654"]["engine"] == "steam", ids["shortcut:987654"]
     # Nothing mapped: a Windows shortcut falls back to the newest Proton build.
     assert ids["shortcut:555666"]["launch"] == [WINE_RUN, "--proton", nomap], ids["shortcut:555666"]
@@ -1947,6 +2144,48 @@ def selftest():
     assert not [i for i in ("desktop:steam", "desktop:net.lutris.Lutris", "desktop:valheim",
                             "desktop:nodisplay") if i in ids], \
         "a launcher, a reverse-DNS launcher, a Steam shortcut and a NoDisplay entry are not games"
+    # ── LaunchOptions on a native shortcut; quoted words stay one word ──────
+    native = f"{tmp}/shortcut-exes/native-game"
+    open(native, "w").write("#!/bin/sh\n")
+    os.chmod(native, 0o755)
+    open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
+        {"name": "Native Opts", "exe": native, "appid": 777001,
+         "opts": '-title "My Game" --fullscreen'},
+    ]))
+    native_row = [g for g in scan(opts)["games"] if g["id"] == "shortcut:777001"][0]
+    assert native_row["launch"] == [native, "-title", "My Game", "--fullscreen"], native_row
+    assert '-title "My Game"' in native_row["detail"], native_row
+    # Broken quotes drop the options, not the row.
+    open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
+        {"name": "Native Opts", "exe": native, "appid": 777001, "opts": '-title "oops'},
+    ]))
+    broken_row = [g for g in scan(opts)["games"] if g["id"] == "shortcut:777001"][0]
+    assert broken_row["launch"] == [native], broken_row
+    open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
+        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654, "opts": "-windowed -dx11"},
+        {"name": "No appid at all"},
+        {"name": "Gone Game.exe", "exe": f"{tmp}/shortcut-exes/Nowhere.exe", "appid": 111222},
+        {"name": "No Map.exe", "exe": nomap, "appid": 555666},
+    ]))
+    ids = {g["id"]: g for g in scan(opts)["games"]}
+
+    # ── Desktop Exec: quotes, env, field codes, TryExec ─────────────────────
+    os.makedirs(f"{tmp}/opt/My Game", exist_ok=True)
+    runbin = f"{tmp}/opt/My Game/run"
+    open(runbin, "w").write("#!/bin/sh\n")
+    os.chmod(runbin, 0o755)
+    desktop("quoted", "Quoted Game",
+            f'env FOO=1 "{runbin}" --fullscreen %U')
+    desktop("deadtry", "Dead Try Game", "whatever --play",
+            extra=f"TryExec={tmp}/nowhere/binary\n")
+    desktop("pathtry", "Path Try Game", "true",
+            extra="TryExec=sh\n")
+    ids = {g["id"]: g for g in scan(opts)["games"]}
+    assert ids["desktop:quoted"]["launch"] == ["env", "FOO=1", runbin, "--fullscreen"], \
+        ids["desktop:quoted"]
+    assert "desktop:deadtry" not in ids, "a TryExec that names nothing is not a row"
+    assert "desktop:pathtry" in ids, ids["desktop:pathtry"]
+    assert ids["desktop:pathtry"]["launch"] == ["true"], ids["desktop:pathtry"]
     # ── Downloads that are not games yet ────────────────────────────────
     dl = f"{tmp}/dl"
     os.makedirs(dl)
@@ -2097,6 +2336,71 @@ def selftest():
     assert ids3["file:" + os.path.realpath(f"{dl}/Has.Twin/start.sh")]["launch"] != [], \
         "the folder row still lists the unpacked twin"
 
+    # ── Native Linux starters without a .sh ─────────────────────────────────
+    zip_of(f"{dl}/Native.Game.zip", ["Native.Game/Native.Game.x86_64"])
+    zip_of(f"{dl}/Libs.Pack.zip", ["Libs.Pack/libfoo.so", "Libs.Pack/readme.txt"])
+    classify_archives(opts3)
+    ids3 = {g["id"]: g for g in scan(opts3)["games"]}
+    assert "file:" + os.path.realpath(f"{dl}/Native.Game.zip") in ids3, \
+        "a zip holding only a .x86_64 binary is a game"
+    assert "file:" + os.path.realpath(f"{dl}/Libs.Pack.zip") not in ids3, \
+        "a .so-only pack is not a game"
+
+    # ── Starter choice per folder ───────────────────────────────────────────
+    # A folder with two starters: the native ranker wins by default, the
+    # folder's own pick (starters.json) wins over the rank.
+    os.makedirs(f"{dl}/Twin.Starters", exist_ok=True)
+    for starter_name in ("start.n.sh", "start.e-w.sh"):
+        open(f"{dl}/Twin.Starters/{starter_name}", "w").write("#!/bin/sh\n")
+        os.chmod(f"{dl}/Twin.Starters/{starter_name}", 0o755)
+    classify_archives(opts3)
+    ids3 = {g["id"]: g for g in scan(opts3)["games"]}
+    native_id = "file:" + os.path.realpath(f"{dl}/Twin.Starters/start.n.sh")
+    wine_id = "file:" + os.path.realpath(f"{dl}/Twin.Starters/start.e-w.sh")
+    twin = ids3.get(native_id) or ids3.get(wine_id)
+    assert twin, ids3
+    assert twin.get("starters") and len(twin["starters"]) == 2, twin
+    assert twin["id"] == native_id, "the native starter wins by rank: %s" % twin["id"]
+    twin_dir = os.path.dirname(os.path.realpath(f"{dl}/Twin.Starters/start.n.sh"))
+    set_starter(opts3, twin_dir, f"{twin_dir}/start.e-w.sh")
+    again = {g["id"]: g for g in scan(opts3)["games"]}
+    assert wine_id in again and again[wine_id]["launch"] != [], again
+    assert native_id not in again, "the picked starter replaces the rank's"
+    # A deleted override target falls back to auto, not to a dead row.
+    set_starter(opts3, twin_dir, f"{twin_dir}/gone.sh")
+    again = {g["id"]: g for g in scan(opts3)["games"]}
+    assert native_id in again and again[native_id]["launch"] != [], again
+    set_starter(opts3, twin_dir, "")
+
+    # ── Installed prefix: measured and removable, only as a wine child ──────
+    wine_home = f"{tmp}/winehome"
+    os.makedirs(f"{wine_home}/.local/share/gameshelf/wine/GameX-ab12/pfx/drive_c", exist_ok=True)
+    open(f"{wine_home}/.local/share/gameshelf/wine/GameX-ab12/pfx/drive_c/x.dll", "w").write("MZ")
+    pfx_opts = {"home": wine_home, "sources": ["folders"], "stateDir": states_dir,
+                "folders": [dl]}
+    os.environ["GAMESHELF_WINE_DIR"] = f"{wine_home}/.local/share/gameshelf/wine"
+    try:
+        # A state whose prefix sits under the wine dir earns removePrefix; the
+        # wine root itself never does.
+        pfx_dir = f"{wine_home}/.local/share/gameshelf/wine/GameX-ab12"
+        assert prefix_removal(pfx_opts, pfx_dir) is not None, "a prefix child is removable"
+        assert prefix_removal(pfx_opts, f"{wine_home}/.local/share/gameshelf/wine") is None, \
+            "the wine root is not removable"
+        assert pfx_dir in game_dirs(
+            [{"id": "file:/x/GameX.exe", "name": "GameX",
+              "launch": [WINE_RUN, "--in", pfx_dir, "/x/GameX.exe"]}], pfx_opts), \
+            "an installed prefix is measured like a game folder"
+        # ...and its bytes land on the row, for size: and the size column.
+        only = {"home": wine_home, "sources": ["folders"], "stateDir": states_dir,
+                "folders": [dl]}
+        rows = scan(only)["games"]
+        border_row = [g for g in rows if g.get("launch") and "--in" in g["launch"]]
+        for r in border_row:
+            assert "removePrefix" in r or os.path.realpath(pfx_dir) not in \
+                str(r.get("launch")), r
+    finally:
+        del os.environ["GAMESHELF_WINE_DIR"]
+
     out2 = scan({"home": tmp, "sources": ["steam"], "folders": [f"{tmp}/games"],
                  "hidden": ["steam:123", "steam:999999"]})
     assert out2["games"] == [], out2
@@ -2127,7 +2431,7 @@ def selftest():
     assert eng_get("shortcut:987654")["engineChoice"] == "auto", eng_get("shortcut:987654")
     set_engine(eng, "shortcut:987654", "wine")
     got = eng_get("shortcut:987654")
-    assert got["launch"] == [WINE_RUN, tiny] and got["engine"] == "wine", got
+    assert got["launch"] == [WINE_RUN, tiny, "-windowed", "-dx11"] and got["engine"] == "wine", got
     # A bare .exe: Proton by default, Wine when asked — the row that only renders
     # under DXVK keeps working, and the one that wants bare Wine still can.
     assert eng_get("file:" + toy)["launch"] == [WINE_RUN, "--proton", toy], eng_get("file:" + toy)
@@ -2311,6 +2615,18 @@ def main():
             return 2
         print(json.dumps(kept, sort_keys=True))
         return 0
+    if "--starter" in sys.argv:
+        # One folder's starter, as the panel's cycle button leaves it:
+        #   scan-games.py --starter '{"folder": "/…/Game", "path": "/…/start.e-w.sh"}'
+        at = sys.argv.index("--starter")
+        try:
+            data = json.loads(sys.argv[at + 1])
+        except (IndexError, ValueError):
+            print('usage: --starter \'{"folder": "<dir>", "path": "<starter>"}\'', file=sys.stderr)
+            return 2
+        print(json.dumps(set_starter(opts, str(data.get("folder") or ""),
+                                       str(data.get("path") or "")), sort_keys=True))
+        return 0
     if "--collapse" in sys.argv:
         # Which sections are folded, as the panel's header clicks leave it:
         #   scan-games.py --collapse "steam,heroic"     ("" folds nothing)
@@ -2318,22 +2634,33 @@ def main():
         value = sys.argv[at + 1] if len(sys.argv) > at + 1 else ""
         print(json.dumps(set_collapsed(opts, [s.strip() for s in value.split(",")])))
         return 0
-    if "--compat" in sys.argv:
-        # ProtonDB, one appid at a time, a week between asks: the panel colours a
-        # row from the cache this fills.
-        print(compat_pass(opts))
+    # The background passes, one at a time across panel and bar alike: both
+    # launch them, and two of the same pass only redo the same du/listing.
+    # flock is stdlib; a pass that cannot take the lock is already running.
+    import fcntl
+    pass_flag = next((a for a in ("--compat", "--covers", "--sizes", "--classify")
+                      if a in sys.argv), None)
+    if pass_flag:
+        try:
+            lock_dir = os.path.dirname(state_dir(opts))
+            os.makedirs(lock_dir, exist_ok=True)
+            lock_f = open(os.path.join(lock_dir, "passes.lock"), "w")
+            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (OSError, BlockingIOError):
+            return 0
+        try:
+            if pass_flag == "--compat":
+                print(compat_pass(opts))
+            elif pass_flag == "--covers":
+                covers_pass(opts)
+            elif pass_flag == "--sizes":
+                print("sizes:", sizes_pass(opts))
+            else:
+                classify_archives(opts)
+        finally:
+            fcntl.flock(lock_f, fcntl.LOCK_UN)
+            lock_f.close()
         return 0
-    if "--covers" in sys.argv:
-        covers_pass(opts)
-        return
-    # --sizes: what each game folder takes, measured out of band so a cold du never
-    # stands between the panel and its rows.
-    if "--sizes" in sys.argv:
-        print("sizes:", sizes_pass(opts))
-        return
-    if "--classify" in sys.argv:
-        classify_archives(opts)
-        return
     print(json.dumps(scan(opts)))
 
 

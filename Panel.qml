@@ -131,6 +131,8 @@ Item {
     var use = []
     for (var t = 0; t < raw.length; t++) if (raw[t] !== "") use.push(raw[t])
     if (use.length === 0) return games
+    var elapsed = { s: 1, m: 60, h: 3600, d: 86400 }
+    var now = Date.now() / 1000
     return games.filter(function(g) {
       var hay = (String(g.name) + " " + String(g.detail) + " " + String(g.source)).toLowerCase()
       for (var i = 0; i < use.length; i++) {
@@ -145,6 +147,31 @@ Item {
           var have = Number(g.bytes || 0)
           if (!have) return false        // a row with no number is not smaller than anything
           if (m[1] === ">" ? !(have > want) : !(have < want)) return false
+        }
+        else if (tok.indexOf("played:") === 0) {
+          var pm = /^played:([<>])([0-9.]+)([smhd])?$/.exec(tok)
+          if (!pm) return false
+          var pwant = parseFloat(pm[2]) * (elapsed[pm[3] || "s"] || 1)
+          var phave = Number(g.played || 0)
+          if (pm[1] === ">" ? !(phave > pwant) : !(phave < pwant)) return false
+        }
+        else if (tok.indexOf("recent:") === 0) {
+          var rm = /^recent:([0-9]+)([smhd])?$/.exec(tok)
+          if (!rm) return false
+          var last = Number(g.lastPlayed || 0)
+          if (!last || now - last > parseFloat(rm[1]) * (elapsed[rm[2] || "s"] || 1)) return false
+        }
+        else if (tok === "never:") { if (g.lastPlayed) return false }
+        else if (tok.indexOf("engine:") === 0) {
+          if (String(g.engine || "") !== tok.slice(7)) return false
+        }
+        else if (tok.indexOf("compat:") === 0) {
+          var want2 = tok.slice(7)
+          if (want2 === "unknown") { if (g.compat !== undefined) return false }
+          else if (!g.compat || String(g.compat.tier || "") !== want2) return false
+        }
+        else if (tok.indexOf("action:") === 0) {
+          if (String(g.action || "").toLowerCase().indexOf(tok.slice(7)) !== 0) return false
         }
         else if (tok.charAt(0) === "-" && tok.length > 1) { if (hay.indexOf(tok.slice(1)) >= 0) return false }
         else if (hay.indexOf(tok) < 0) return false
@@ -592,7 +619,9 @@ Item {
     // nowhere.
     Qt.callLater(function() { filterField.forceActiveFocus() })
     if (mode === "cancel" || !target) return
-    var spec = (root.removeWhat === "game") ? target.removeGame : target.remove
+    var spec = root.removeWhat === "game" ? target.removeGame
+      : root.removeWhat === "prefix" ? target.removePrefix
+      : target.remove
     if (!spec) return
     var argv = (mode === "delete") ? spec.delete : spec.trash
     if (argv && argv.length > 0) Quickshell.execDetached(argv)
@@ -666,6 +695,99 @@ Item {
     setHidden(hiddenList.concat([game.id]))
   }
 
+  // ── Sources: the same write, for the one setting the terminal owned ──
+  // Written the way folders and hidden ids are. An empty list is a choice the
+  // scanner must honour, so the empty string goes through like any other value.
+  readonly property var allSources: ["steam", "shortcuts", "lutris", "heroic", "desktop", "folders"]
+
+  function sourcesList() {
+    var opts = {}
+    try { opts = JSON.parse(root.optionsJson) } catch (e) { }
+    var raw = opts.sources
+    if (raw === undefined || raw === null || raw === "") return root.allSources.slice()
+    var list = (typeof raw === "string") ? raw.split(",") : raw
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+      var s = String(list[i]).trim()
+      if (s !== "" && out.indexOf(s) < 0) out.push(s)
+    }
+    return out
+  }
+
+  function setSources(list) {
+    var value = list.join(",")
+    setProc.command = ["omarchy", "bar", "set", root.pluginId, "sources", value]
+    setProc.running = true
+    try {
+      var opts = JSON.parse(root.optionsJson)
+      opts.sources = value
+      optionsJson = JSON.stringify(opts)
+    } catch (e) { }
+    rescan()
+  }
+
+  function toggleSource(key) {
+    var list = root.sourcesList()
+    var at = list.indexOf(key)
+    if (at >= 0) list.splice(at, 1)
+    else list.push(key)
+    setSources(list)
+  }
+
+  // ── Hidden rows: the way back from Hide, without a terminal ──────────
+  // One extra scan with `hidden` removed answers "what is hidden"; the main
+  // list is never touched by it. Unhide writes the bar setting like Hide does.
+  property var hiddenGames: []
+  property bool hiddenOpen: false
+
+  function openHidden() {
+    hiddenOpen = true
+    var opts = {}
+    try { opts = JSON.parse(root.optionsJson) } catch (e) { }
+    opts.hidden = []
+    hiddenScanProc.command = ["python3", root.helper, JSON.stringify(opts)]
+    hiddenScanProc.running = true
+  }
+
+  function closeHidden() { hiddenOpen = false }
+
+  function unhide(game) {
+    if (!game || !game.id) return
+    setHidden(hiddenList.filter(function(id) { return id !== game.id }))
+    hiddenGames = hiddenGames.filter(function(g) { return g.id !== game.id })
+  }
+
+  function unhideAll() {
+    setHidden([])
+    hiddenGames = []
+  }
+
+  // The folder's other starters, cycled like the engine button cycles. The
+  // scanner keeps the pick in starters.json; "" would mean the rank's guess,
+  // and this button only exists where there is a choice to make.
+  function cycleStarter(game) {
+    if (!game || !game.starters || game.starters.length < 2 || !game.starterFolder) return
+    var current = String(game.id || "").replace(/^file:/, "")
+    var at = -1
+    for (var i = 0; i < game.starters.length; i++) {
+      if (String(game.starters[i]) === current) { at = i; break }
+    }
+    var next = game.starters[(at + 1) % game.starters.length]
+    root.actionError = ""
+    starterProc.command = ["python3", root.helper, "--starter",
+      JSON.stringify({ folder: game.starterFolder, path: next })]
+    starterProc.running = true
+  }
+
+  // The prefix an installer made, asked about the same way an unpacked folder
+  // is: saves in drive_c go with it, and the dialog has to say so.
+  function askRemovePrefix(game) {
+    if (!game || !game.removePrefix) return
+    root.removeWhat = "prefix"
+    root.removeTarget = game
+    removeConfirm.visible = true
+  }
+
   function addFolder(folder) {
     var path = String(folder || "")
     if (path.indexOf("file://") === 0) path = path.substring(7)
@@ -709,6 +831,40 @@ Item {
         root.scanning = false
         root.scanError = "scan failed (exit " + exitCode + ")"
       }
+    }
+  }
+
+  // The hidden-rows look-up: the same scan with nothing hidden, kept apart
+  // from the main list so opening the overlay never reshapes it.
+  Process {
+    id: hiddenScanProc
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function(text) {
+        try {
+          var data = JSON.parse(String(text).trim())
+          var shown = {}
+          for (var i = 0; i < root.games.length; i++) shown[root.games[i].id] = true
+          root.hiddenGames = (data.games || []).filter(function(g) {
+            return root.hiddenList.indexOf(g.id) >= 0 && !shown[g.id]
+          })
+        } catch (e) { root.hiddenGames = [] }
+      }
+    }
+  }
+
+  // The folder's starter pick, written like the engine choice, then rescanned.
+  Process {
+    id: starterProc
+    running: false
+    stderr: StdioCollector { id: starterErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.actionError = "could not save the starter choice (exit " + exitCode + ")"
+          + (starterErr.text ? ": " + String(starterErr.text).trim() : "")
+      }
+      root.rescan()
     }
   }
 
@@ -1400,6 +1556,31 @@ Item {
                   onClicked: root.askRemoveGame(delegateRoot.game)
                 }
 
+                // The installer's prefix: the saves Proton keeps in drive_c go
+                // with it, which is why it asks through the same dialog.
+                Button {
+                  visible: delegateRoot.game && !!delegateRoot.game.removePrefix
+                  text: "Remove prefix"
+                  foreground: Commons.Color.urgent
+                  bordered: true
+                  tooltipText: "Delete this game's Wine/Proton prefix (saves inside drive_c go with it)"
+                  onClicked: root.askRemovePrefix(delegateRoot.game)
+                }
+
+                // Which of the folder's starters starts it: the rank's guess,
+                // or the folder's own pick. Only where there is a choice.
+                Button {
+                  visible: delegateRoot.game && !!delegateRoot.game.starters
+                            && delegateRoot.game.starters.length > 1
+                  text: "Starter"
+                  foreground: root.themeDim
+                  bordered: true
+                  tooltipText: delegateRoot.game
+                    ? "Start with: " + String(delegateRoot.game.id || "").replace(/^file:/, "")
+                    : ""
+                  onClicked: root.cycleStarter(delegateRoot.game)
+                }
+
                 // Hiding is the one setting the panel could not reach before: it is
                 // reversible in the same place, and only shown while you can see
                 // which row you are hiding.
@@ -1566,6 +1747,48 @@ Item {
             onClicked: root.openFolderPicker()
           }
         }
+
+        // ── Sources: which launchers to scan, the same write as folders ──
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Style.space(8)
+
+          Text {
+            textFormat: Text.PlainText
+            text: "Sources"
+            color: root.themeDim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          Flow {
+            Layout.fillWidth: true
+            spacing: Style.space(6)
+
+            Repeater {
+              model: root.allSources
+              delegate: Button {
+                readonly property string srcKey: String(modelData)
+                readonly property bool on: root.sourcesList().indexOf(srcKey) >= 0
+                text: root.sectionLabels[srcKey] || srcKey
+                foreground: on ? root.themeFg : root.themeDim
+                selected: on
+                bordered: true
+                tooltipText: on ? "Stop scanning " + (root.sectionLabels[srcKey] || srcKey)
+                                 : "Start scanning " + (root.sectionLabels[srcKey] || srcKey)
+                onClicked: root.toggleSource(srcKey)
+              }
+            }
+          }
+
+          Button {
+            text: "Hidden (" + root.hiddenList.length + ")"
+            foreground: root.themeDim
+            bordered: true
+            tooltipText: "Rows hidden with Hide, and how to bring one back"
+            onClicked: root.openHidden()
+          }
+        }
       }
 
       // A Qt dialog needs the window that opens it, so the picker belongs to
@@ -1622,6 +1845,8 @@ Item {
               Layout.fillWidth: true
               text: root.removeWhat === "game"
                 ? "This deletes the unpacked game folder, not the download. Enter takes the trash, Del deletes."
+                : root.removeWhat === "prefix"
+                ? "This deletes the game's Wine/Proton prefix. Saves kept inside drive_c go with it. Enter takes the trash, Del deletes."
                 : "The unpacked game stays; only the download is removed. Enter takes the trash, Del deletes."
               color: root.themeDim
               font.family: root.fontFamily
@@ -1728,6 +1953,110 @@ Item {
                 text: "Save"
                 foreground: Commons.Color.accent
                 onClicked: root.saveArgs()
+              }
+            }
+          }
+        }
+      }
+
+      // Hidden rows: what Hide took away, with the way back in the same place.
+      // The list comes from a scan with nothing hidden; this dialog never
+      // touches the main list behind it.
+      Rectangle {
+        id: hiddenDialog
+        visible: root.hiddenOpen
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.45)
+        focus: visible
+        onVisibleChanged: if (visible) forceActiveFocus()
+        Keys.onEscapePressed: root.closeHidden()
+
+        Rectangle {
+          anchors.centerIn: parent
+          width: Math.min(parent.width - Style.space(40), 520)
+          height: Math.min(parent.height - Style.space(40), hiddenColumn.implicitHeight + Style.space(28))
+          radius: Style.cornerRadius
+          color: root.themeBg
+          border.color: root.lineColor
+          border.width: 1
+
+          ColumnLayout {
+            id: hiddenColumn
+            anchors.fill: parent
+            anchors.margins: Style.space(16)
+            spacing: Style.space(8)
+
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: "Hidden rows (" + root.hiddenGames.length + ")"
+              color: root.themeFg
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+
+            ListView {
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              clip: true
+              model: root.hiddenGames
+              delegate: RowLayout {
+                width: parent.width
+                spacing: Style.space(8)
+                readonly property var hg: modelData
+                Text {
+                  textFormat: Text.PlainText
+                  Layout.fillWidth: true
+                  text: hg ? String(hg.name || hg.id) : ""
+                  color: root.themeFg
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  elide: Text.ElideRight
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  text: hg ? String(hg.source || "") : ""
+                  color: root.themeDim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+                Button {
+                  text: "Unhide"
+                  foreground: root.themeAccent
+                  bordered: true
+                  tooltipText: "Show this row again"
+                  onClicked: root.unhide(hg)
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              visible: root.hiddenGames.length === 0
+              text: "Nothing is hidden."
+              color: root.themeDim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+              Button {
+                text: "Unhide all"
+                foreground: root.themeAccent
+                bordered: true
+                enabled: root.hiddenGames.length > 0
+                tooltipText: "Show every hidden row again"
+                onClicked: root.unhideAll()
+              }
+              Item { Layout.fillWidth: true }
+              Button {
+                text: "Close"
+                foreground: root.themeFg
+                onClicked: root.closeHidden()
               }
             }
           }

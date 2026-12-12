@@ -79,8 +79,9 @@ STEAM_TOOL = re.compile(
     r"^steamlinuxruntime|^proton(\s*-\s*experimental|\s*\d)|^steampowered\b|redistributable|directx|physx|runtime$",
     re.I)
 # A .desktop entry whose *name* is a runtime: there is no installdir slug to
-# match on, and a launcher called Proton is not a game row either way.
-NOT_A_GAME = re.compile(r"steam linux runtime|^proton\b|^steamworks", re.I)
+# match on, and a launcher called Proton is not a game row either way. Only
+# tool-shaped names refuse here — a game called "Proton Racing Club" is a game.
+NOT_A_GAME = re.compile(r"^steam linux runtime$|^proton(\s*-\s*experimental|\s*\d)|^steamworks common redistributables$", re.I)
 
 # A file that looks like something you double-click to play. Note there is no
 # bare ".sh" case: a repack folder is full of helper scripts (actions.sh,
@@ -264,6 +265,7 @@ def scan_shortcuts(opts, home, hidden):
     nothing is worse than one that starts the game itself.
     """
     games, gone, seen = [], [], set()
+    seen_gids = set()
     engines, compat = engine_overrides(opts), steam_compat(opts)
     for root in (f"{home}/.steam/steam", f"{home}/.local/share/Steam"):
         for path in sorted(glob.glob(f"{root}/userdata/*/config/shortcuts.vdf")):
@@ -282,8 +284,9 @@ def scan_shortcuts(opts, home, hidden):
                 if not name or not isinstance(appid, int):
                     continue
                 gid = f"shortcut:{appid}"
-                if gid in hidden:
+                if gid in hidden or gid in seen_gids:
                     continue
+                seen_gids.add(gid)
                 exe = str(entry.get("Exe") or "").strip().strip('"')
                 title = re.sub(r"\.exe$", "", name, flags=re.I)
                 if not os.path.exists(exe):
@@ -424,12 +427,25 @@ def scan_desktop(opts, hidden):
                 "detail": binary,
                 "launch": launch,
             }
+            # #10: an absolute Exec whose binary is not there is a row that
+            # cannot start — say so here, where direct-vs-gio is decided.
+            if os.path.isabs(argv[0]) and not os.path.exists(argv[0]):
+                entry["state"] = "gone"
+                entry["status"] = "Its file is gone — reinstall or remove the entry"
             # The entry's own Icon= is either a path or a theme name; the panel
             # resolves the name itself.
             icon = re.search(r"^Icon=(.+)$", text, re.M)
             if icon:
                 icon = icon.group(1).strip()
                 entry["iconFile" if icon.startswith("/") else "iconName"] = icon
+            # Path= is the entry's working directory: the game's own folder.
+            # Without it the executable's directory is the folder we have.
+            path_line = re.search(r"^Path=(.+)$", text, re.M)
+            folder = path_line.group(1).strip() if path_line else ""
+            if folder and os.path.isdir(folder):
+                entry["folder"] = os.path.realpath(folder)
+            elif argv and os.path.isabs(argv[0]) and os.path.isfile(argv[0]):
+                entry["folder"] = os.path.dirname(os.path.realpath(argv[0]))
             games.append(entry)
     return games
 
@@ -445,27 +461,35 @@ def scan_lutris(home, hidden, opts=None):
     """
     opts = opts or {}
     games = []
+
+    def _unquote(value):
+        """One layer of YAML quoting: Lutris writes `name: 'Quoted: Title'`."""
+        value = (value or "").strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            return value[1:-1]
+        return value
+
     engines, compat = engine_overrides(opts), steam_compat(opts)
     for yml in sorted(glob.glob(f"{home}/.config/lutris/games/*.yml")):
         text = open(yml, errors="replace").read()
         name = re.search(r"^\s*name:\s*(.+)$", text, re.M)
         slug = re.search(r"^\s*slug:\s*(.+)$", text, re.M)
-        slug = (slug.group(1).strip() if slug else os.path.basename(yml)[:-4])
+        slug = (_unquote(slug.group(1)) if slug else os.path.basename(yml)[:-4])
         gid = f"lutris:{slug}"
         if gid in hidden:
             continue
         exe = re.search(r"^\s*exe:\s*(.+)$", text, re.M)
         runner = re.search(r"^\s*runner:\s*(.+)$", text, re.M)
-        exe_path = os.path.expanduser(exe.group(1).strip()) if exe else ""
+        exe_path = os.path.expanduser(_unquote(exe.group(1))) if exe else ""
         row = {
             "id": gid,
-            "name": (name.group(1).strip() if name else slug),
+            "name": (_unquote(name.group(1)) if name else slug),
             "source": "lutris",
         }
         if exe_path and os.path.exists(exe_path):
             row["launch"], row["engine"], row["engineChoice"] = engine_row(
                 engines, compat, gid, exe_path)
-            row["detail"] = "Lutris · " + (runner.group(1).strip() if runner else "lutris")
+            row["detail"] = "Lutris · " + (_unquote(runner.group(1)) if runner else "lutris")
         else:
             row["detail"] = "lutris:rungame/" + slug
             row["launch"] = ["xdg-open", f"lutris:rungame/{slug}"]
@@ -484,6 +508,8 @@ def _titles(data, runner):
     """
     if isinstance(data, dict) and isinstance(data.get("games"), list):
         entries = data["games"]
+    elif isinstance(data, list):
+        entries = [e for e in data if isinstance(e, dict)]
     elif isinstance(data, dict) and isinstance(data.get("games"), dict):
         entries = [dict(v, app_name=k) for k, v in data["games"].items() if isinstance(v, dict)]
     elif isinstance(data, dict):
@@ -1953,6 +1979,18 @@ def scan(opts):
     # One row per title, after every source has had its say.
     games = merge_titles(games)
 
+    # A row whose own binary is gone after the scan must say so: the panel
+    # greys it instead of offering a launch that does nothing. `launch[0]`
+    # absolute is the executable for native and helper rows alike; `gio` /
+    # `xdg-open` URIs have no such word and are never marked.
+    for g in games:
+        argv = g.get("launch") or g.get("run") or []
+        head = argv[0] if argv else ""
+        if isinstance(head, str) and os.path.isabs(head) and not os.path.exists(head) \
+                and not g.get("state"):
+            g["state"] = "gone"
+            g["status"] = "Its file is gone — reinstall or remove the entry"
+
     for g in games:
         g.setdefault("detail", "")
     covers_on = os.environ.get("GAMESHELF_COVERS") != "0"
@@ -1985,6 +2023,8 @@ def scan(opts):
     sizes = sizes_cache(opts)
     for g in games:
         entry = sizes.get(row_game_dir(g, opts)) or {}
+        if entry.get("b") is None and g.get("folder"):
+            entry = sizes.get(g["folder"]) or entry
         if entry.get("b") is None and prefix_of(g):
             entry = sizes.get(os.path.realpath(prefix_of(g))) or entry
         if entry.get("b") is None:
@@ -2118,6 +2158,12 @@ def selftest():
     # A game merely *named* like a tool still shows: the slug is what judges.
     open(f"{tmp}/steam/steamapps/appmanifest_4242.acf", "w").write(
         '"AppState"\n{\n\t"appid"\t\t"4242"\n\t"name"\t\t"Proton Racing Club"\n\t"installdir"\t\t"Proton Racing Club"\n}\n')
+    # #8: with no installdir slug the name fallback refuses only tool-shaped
+    # names — "Proton Racing Club" (no slug) is still a game.
+    open(f"{tmp}/steam/steamapps/appmanifest_5151.acf", "w").write(
+        '"AppState"\n{\n\t"appid"\t\t"5151"\n\t"name"\t\t"Proton Racing Club 2"\n}\n')
+    open(f"{tmp}/steam/steamapps/appmanifest_6161.acf", "w").write(
+        '"AppState"\n{\n\t"appid"\t\t"6161"\n\t"name"\t\t"Proton - Experimental"\n}\n')
     os.makedirs(f"{tmp}/.config/lutris/games")
     lutris_exe = f"{tmp}/lutris-games/DemoGame.exe"
     os.makedirs(os.path.dirname(lutris_exe))
@@ -2127,6 +2173,12 @@ def selftest():
         "game:\n  exe: %s\n" % lutris_exe)
     open(f"{tmp}/.config/lutris/games/uri-only.yml", "w").write(
         "name: URI Game\nslug: uri-only\n")
+    # #3: Lutris quotes values that contain a colon; the quotes are not the name.
+    quoted_exe = f"{tmp}/lutris-games/Quoted Game.exe"
+    open(quoted_exe, "w").write("MZ")
+    open(f"{tmp}/.config/lutris/games/quoted.yml", "w").write(
+        "name: 'Quoted: Title'\nslug: quoted-game\nrunner: 'wine'\n"
+        "game:\n  exe: '%s'\n" % quoted_exe)
     os.makedirs(f"{tmp}/.config/heroic/sideload_apps")
     os.makedirs(f"{tmp}/games/vc")
     open(f"{tmp}/games/vc/start.sh", "w").write("#!/bin/sh\n")
@@ -2156,6 +2208,11 @@ def selftest():
                           "install": {"executable": f"{tmp}/games/vc/start.sh",
                                        "install_path": f"{tmp}/games/vc"}}]},
               open(f"{tmp}/.config/heroic/sideload_apps/library.json", "w"))
+    # #4: Epic's installed.json as a bare list of entries, not a dict.
+    os.makedirs(f"{tmp}/.config/heroic/legendaryConfig/legendary")
+    json.dump([{"app_name": "epic1", "title": "Epic List Game", "runner": "legendary",
+                "install": {"executable": f"{tmp}/games/vc/start.sh"}}],
+              open(f"{tmp}/.config/heroic/legendaryConfig/legendary/installed.json", "w"))
 
     # Non-Steam shortcuts: the binary KeyValues Steam writes them in.
     def bin_vdf(entries):
@@ -2218,6 +2275,8 @@ def selftest():
             f"Categories=Game;\n{extra}")
 
     desktop("tiny-game", "Tiny Desktop Game", "tiny-game --play", extra="Icon=/usr/share/pixmaps/tiny.png\n")
+    # #2: Path= is the entry's working directory — the row's folder.
+    desktop("path-game", "Path Game", "true", extra=f"Path={tmp}/games/vc\n")
     desktop("pic-game", "Pic Game", "pic-game", extra="Icon=pic-game\n")
     desktop("steam", "Steam", "/usr/bin/steam %U")
     desktop("net.lutris.Lutris", "Lutris", "lutris %U")
@@ -2233,6 +2292,12 @@ def selftest():
         ids["desktop:tiny-game"]
     assert ids["desktop:pic-game"].get("iconName") == "pic-game", ids["desktop:pic-game"]
     assert "desktop:nodisplay" not in ids, "a NoDisplay entry is never a row"
+    # #2/#3/#4/#8 rows ride on the same scan.
+    assert ids["desktop:path-game"].get("folder") == os.path.realpath(f"{tmp}/games/vc"), \
+        ids["desktop:path-game"]
+    assert ids["lutris:quoted-game"]["name"] == "Quoted: Title", ids["lutris:quoted-game"]
+    assert ids["heroic:epic1"]["name"] == "Epic List Game", ids["heroic:epic1"]
+    assert "steam:5151" in ids and "steam:6161" not in ids, sorted(ids)
     assert "steam:123" in ids, ids
     # ProtonDB's word rides along, and only for a Steam appid: a folder game has
     # no page to ask about.
@@ -2242,7 +2307,7 @@ def selftest():
     assert ids["shortcut:987654"].get("compat") == {"tier": "gold", "total": 42}, \
         ids["shortcut:987654"]
     assert "compat" not in ids["desktop:pic-game"], ids["desktop:pic-game"]
-    assert out["compatStale"] == 2, out["compatStale"]  # 555666 + 4242 unasked
+    assert out["compatStale"] == 3, out["compatStale"]  # 555666 + 4242 + 5151 unasked
     assert "steam:9" not in ids, "Proton is not a game"
     assert ids["heroic:abc"]["launch"] == [f"{tmp}/games/vc/start.sh"], ids["heroic:abc"]
     assert "lutris:lutris-demo" in ids, ids
@@ -2626,7 +2691,7 @@ def selftest():
     out2 = scan({"home": tmp, "sources": ["steam"], "folders": [f"{tmp}/games"],
                  "hidden": ["steam:123", "steam:999999"]})
     assert not [g for g in out2["games"] if g["id"] == "steam:123"], out2
-    assert [g["id"] for g in out2["games"]] == ["steam:4242"], out2
+    assert [g["id"] for g in out2["games"]] == ["steam:4242", "steam:5151"], out2
     # An id that hides nothing is a typo: saying so is the only way a hidden
     # setting stops looking like it worked.
     assert any("steam:999999" in e for e in out2["errors"]), out2["errors"]
@@ -2682,7 +2747,7 @@ def selftest():
     open(f"{tmp}/xdg/gameshelf/protondb.json", "w").write(json.dumps(
         {"123": {"tier": "gold", "total": 42, "at": 0}}))
     old = scan({"home": tmp, "sources": ["steam"]})
-    assert old["compatStale"] == 2, old["compatStale"]  # 123 stale + 4242 unasked
+    assert old["compatStale"] == 3, old["compatStale"]  # 123 stale + 4242 + 5151 unasked
     old123 = [g for g in old["games"] if g["id"] == "steam:123"][0]
     assert old123["compat"]["tier"] == "gold", old123
 
@@ -2867,6 +2932,35 @@ def selftest():
     # ── #7: same title, two sources, two cache entries ─────────────────────
     assert cover_key("Same Name", "steam") != cover_key("Same Name", "folders")
     assert cover_key("Same Name", "steam") == "steam:same name"
+
+    # ── #5: the same appid under both Steam roots is one row ───────────────
+    other_root = f"{tmp}/.local/share/Steam/userdata/0/config"
+    os.makedirs(other_root)
+    open(f"{other_root}/shortcuts.vdf", "wb").write(bin_vdf([
+        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654, "opts": "-windowed -dx11"},
+    ]))
+    deduped = {g["id"]: g for g in scan(opts)["games"]}
+    assert [i for i in deduped if i == "shortcut:987654"], deduped
+    assert deduped["shortcut:987654"]["name"] == "Tiny Bubbles", deduped["shortcut:987654"]
+
+    # ── #1: a row's own folder outside the games dir shows its measured size ──
+    sized_home = {"home": tmp, "stateDir": states_dir}
+    sized_path = sizes_path(sized_home)
+    os.makedirs(os.path.dirname(sized_path), exist_ok=True)
+    json.dump({os.path.realpath(f"{tmp}/games/vc"): {"b": 42424242, "m": dir_stamp(f"{tmp}/games/vc")}},
+              open(sized_path, "w"))
+    sized = {g["id"]: g for g in scan(sized_home)["games"]}
+    assert sized["desktop:path-game"].get("bytes") == 42424242, sized["desktop:path-game"]
+
+    # ── #10: a row whose absolute binary does not exist says so ────────────
+    # A desktop entry installed with an absolute Exec whose binary was later
+    # removed: the scanner builds the row (the entry exists) but marks it
+    # gone instead of offering a launch that does nothing.
+    desktop("gone-game", "Gone Game", f"{tmp}/no-such-dir/GoneGame.bin --play")
+    gone_rows = [g for g in scan({**opts, "sources": ["desktop"]})["games"]
+                 if g["id"] == "desktop:gone-game"]
+    assert gone_rows and gone_rows[0].get("state") == "gone", gone_rows
+    assert "gone" in (gone_rows[0].get("status") or ""), gone_rows
 
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 

@@ -158,11 +158,14 @@ Item {
             : !(have <= want)) return false
         }
         else if (tok.indexOf("played:") === 0) {
-          var pm = /^played:([<>])([0-9.]+)([smhd])?$/.exec(tok)
+          var pm = /^played:(>=|<=|>|<)([0-9.]+)([smhd])?$/.exec(tok)
           if (!pm) return false
           var pwant = parseFloat(pm[2]) * (elapsed[pm[3] || "s"] || 1)
           var phave = Number(g.played || 0)
-          if (pm[1] === ">" ? !(phave > pwant) : !(phave < pwant)) return false
+          if (pm[1] === ">" ? !(phave > pwant)
+            : pm[1] === "<" ? !(phave < pwant)
+            : pm[1] === ">=" ? !(phave >= pwant)
+            : !(phave <= pwant)) return false
         }
         else if (tok.indexOf("recent:") === 0) {
           var rm = /^recent:([0-9]+)([smhd])?$/.exec(tok)
@@ -183,6 +186,7 @@ Item {
           if (String(g.action || "").toLowerCase().indexOf(tok.slice(7)) !== 0) return false
         }
         else if (tok.charAt(0) === "-" && tok.length > 1) { if (hay.indexOf(tok.slice(1)) >= 0) return false }
+        else if (/^[a-z]+:/.test(tok)) { /* an unknown key: token: ignored, not a mystery empty list */ }
         else if (hay.indexOf(tok) < 0) return false
       }
       return true

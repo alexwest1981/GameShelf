@@ -190,6 +190,13 @@ state.filter = "played:>1h";
 assert(listed().map((g) => g.name).join(",") === "Bravo", "played:>1h: " + listed().map((g) => g.name));
 state.filter = "played:<10m";
 assert(!listed().some((g) => g.name === "Bravo"), "played:<10m drops the long one");
+state.filter = "played:>=1h";
+assert(listed().some((g) => g.name === "Bravo"), "played:>=1h keeps the long one");
+state.filter = "played:<=10m";
+assert(!listed().some((g) => g.name === "Bravo"), "played:<=10m drops the long one");
+// #7: an unknown key: token is ignored, not a mystery empty list.
+state.filter = "foo:bar";
+assert(listed().length > 0, "an unknown token emptied the list");
 state.filter = "recent:7d";
 assert(listed().map((g) => g.name).join(",") === "Bravo", "recent:7d: " + listed().map((g) => g.name));
 state.filter = "never:";

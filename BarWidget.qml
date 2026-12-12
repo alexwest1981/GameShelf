@@ -211,14 +211,21 @@ BarWidget {
     onTriggered: root.rescan()
   }
 
-  WidgetButton {
+  BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    // Nerd Font md-controller_classic (U+F0B82): the code point goes through
-    // String.fromCodePoint because the literal glyph does not survive file tools.
-    text: String.fromCodePoint(0xF0B82)
-    fontFamily: "JetBrainsMono Nerd Font"
+    // The shelf logo at bar size (icon-bar.png, 96px downscaled from icon.png):
+    // a picture, not a glyph, so this widget's character survives a theme change.
+    // The glyph text stays empty — BarIconButton draws iconComponent instead.
+    iconComponent: Component {
+      Image {
+        source: Qt.resolvedUrl("icon-bar.png")
+        fillMode: Image.PreserveAspectFit
+        smooth: true
+        antialiasing: true
+      }
+    }
     // A source that failed say so in the colour, not only in the tooltip: the
     // icon then looks wrong instead of looking empty.
     foreground: root.scanError !== "" ? Commons.Color.urgent

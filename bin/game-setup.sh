@@ -85,21 +85,30 @@ unpack() {
     fi
     # A repack carries one top folder; keep its name, so ~/Games looks exactly
     # like a repack unpacked by hand. Anything else moves in as the stem.
+    #
+    # The destination must be a *fresh* folder GameShelf creates: `mv` into an
+    # existing directory nests the copy inside it, and the state would then
+    # record a folder full of files we did not make — Remove game would delete
+    # the user's own contents with the game. So both names are taken or the
+    # move is refused, never merged (marketplace #18034 finding), and the
+    # state records created=yes so remove() only ever deletes recursively
+    # what unpack() created.
     top=
     [ "$(ls -A "$stage" | wc -l)" -eq 1 ] && top=$(ls -A "$stage") && [ -d "$stage/$top" ] || top=
     if [ -n "$top" ]; then
         target=$GAMES_DIR/$top
-        [ -e "$target" ] && target="$target (2)"
-        mv "$stage/$top" "$target"
+        n=2
+        while [ -e "$target" ]; do target="$GAMES_DIR/$top ($n)"; n=$((n + 1)); done
+        mv "$stage/$top" "$target" || { rm -rf "$stage"; write_state failed unpack "$title" "dest=$GAMES_DIR" "error=could not move the unpacked folder"; say "Could not unpack $title"; exit 1; }
         rmdir "$stage" 2>/dev/null || true
     else
         target=$GAMES_DIR/$title
         n=2
         while [ -e "$target" ]; do target="$GAMES_DIR/$title ($n)"; n=$((n + 1)); done
-        mv "$stage" "$target"
+        mv "$stage" "$target" || { write_state failed unpack "$title" "dest=$GAMES_DIR" "error=could not move the unpacked folder"; say "Could not unpack $title"; exit 1; }
     fi
     {
-        printf 'state=ready\nkind=unpack\ntitle=%s\ntask=%s\ndest=%s\nsince=%s\n' \
+        printf 'state=ready\nkind=unpack\ntitle=%s\ntask=%s\ndest=%s\ncreated=yes\nsince=%s\n' \
             "$title" "$task" "$target" "$(date +%s)"
     } > "$state_file.tmp"
     mv "$state_file.tmp" "$state_file"
@@ -262,6 +271,26 @@ remove() {
                 exit 2
             fi
         done
+        # Recursive removal is only for folders GameShelf itself made: a
+        # state that names this folder with created=yes (unpack() writes it),
+        # or a prefix under the wine root (install() makes those, and their
+        # state may be gone after a crash). Anything else — a pre-existing
+        # games-dir folder, a state without the marker — is refused. The
+        # live-pid check above runs first: busy is refused whatever the marker.
+        created_any=
+        for st in "$STATE_DIR"/*.state; do
+            [ -e "$st" ] || continue
+            dest=$(sed -n 's/^dest=//p' "$st" | head -1)
+            [ "$(realpath -- "$dest" 2>/dev/null)/" = "$target" ] || continue
+            [ "$(sed -n 's/^created=//p' "$st" | head -1)" = yes ] && created_any=1
+        done
+        case "$target" in
+            "$(realpath -- "$wine_root")"/*/) created_any=1 ;;
+        esac
+        if [ -z "$created_any" ]; then
+            echo "game-setup.sh remove: refusing to delete $archive recursively: no record that GameShelf created it" >&2
+            exit 2
+        fi
     fi
     case "${1:-}" in
         --trash)  gio trash -- "$archive" ;;
@@ -324,12 +353,46 @@ PY
     [ ! -e "$archive" ] || { echo "selftest FAILED: --delete left the archive"; exit 1; }
     [ ! -e "$state_file" ] || { echo "selftest FAILED: --delete left the state file"; exit 1; }
 
-    # A game folder is deleted with the same verb, but only inside GAMES_DIR: it is
-    # there because we put it there.
+    # Both unpack names taken: the content must land in a fresh folder (3),
+    # never nested inside a pre-existing one — and the pre-existing folders keep
+    # their own files untouched. A state dest records created=yes for remove().
+    python3 - "$tmp/Clash.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("Clash/game/Clash.exe", "MZ")
+PY
+    mkdir -p "$tmp/Games/Clash" "$tmp/Games/Clash (2)"
+    : > "$tmp/Games/Clash/keep.txt"; : > "$tmp/Games/Clash (2)/keep.txt"
+    set -- unpack "$tmp/Clash.zip"; archive=$(readlink -f "$2")
+    task=$archive; state_file="$STATE_DIR/$(printf '%s' "$task" | md5sum | cut -c1-16).state"
+    unpack
+    grep -qx "dest=$tmp/Games/Clash (3)" "$state_file" \
+        || { echo "selftest FAILED: unpack did not take the fresh name (3)"; exit 1; }
+    grep -qx 'created=yes' "$state_file" \
+        || { echo "selftest FAILED: unpack did not record created=yes"; exit 1; }
+    [ -f "$tmp/Games/Clash (3)/game/Clash.exe" ] \
+        || { echo "selftest FAILED: the game is not in the fresh folder"; exit 1; }
+    [ -f "$tmp/Games/Clash/keep.txt" ] && [ -f "$tmp/Games/Clash (2)/keep.txt" ] \
+        || { echo "selftest FAILED: a pre-existing folder was moved into"; exit 1; }
+    [ ! -e "$tmp/Games/Clash/game" ] && [ ! -e "$tmp/Games/Clash (2)/game" ] \
+        || { echo "selftest FAILED: unpack nested into a pre-existing folder"; exit 1; }
+
+    # A game folder is deleted with the same verb, but only inside GAMES_DIR and
+    # only when GameShelf made it: the busy state above carries created=yes.
     mkdir -p "$tmp/Games/Some Game/game"; : > "$tmp/Games/Some Game/game/x.exe"
-    archive="$tmp/Games/Some Game"; state_file="$STATE_DIR/none.state"
+    printf 'state=ready\nkind=unpack\ntitle=Some Game\ndest=%s\ncreated=yes\n' \
+        "$tmp/Games/Some Game" > "$STATE_DIR/some.state"
+    archive="$tmp/Games/Some Game"; state_file="$STATE_DIR/some.state"
     remove --delete
     [ ! -e "$tmp/Games/Some Game" ] || { echo "selftest FAILED: --delete left the game folder"; exit 1; }
+    # Without that record the same folder is not ours to take recursively: a
+    # pre-existing folder whose owner never asked us to unpack anything there.
+    # This is the #18034 cell: dest must be proven created, not merely inside.
+    mkdir -p "$tmp/Games/Not Ours"
+    if ( archive="$tmp/Games/Not Ours"; state_file="$STATE_DIR/none.state"; remove --delete ) 2>/dev/null; then
+        echo "selftest FAILED: deleted a folder GameShelf did not create"; exit 1
+    fi
+    [ -d "$tmp/Games/Not Ours" ] || { echo "selftest FAILED: the uncreated refusal removed it anyway"; exit 1; }
     mkdir -p "$tmp/outside"
     if ( archive="$tmp/outside"; remove --delete ) 2>/dev/null; then
         echo "selftest FAILED: deleted a folder outside GAMES_DIR"; exit 1
@@ -351,15 +414,16 @@ PY
 
     # A folder a live task is still writing must not be removed from under it:
     # the state file names the dest and a pid that is still us (the parent
-    # shell of this test). A dead pid frees the remove again.
+    # shell of this test). A dead pid frees the remove again — with created=yes
+    # in the state, because only unpack()-made folders are removable at all.
     mkdir -p "$tmp/Games/Busy Game"
-    printf 'state=running\nkind=unpack\ntitle=Busy Game\ndest=%s\npid=%s\n' \
+    printf 'state=running\nkind=unpack\ntitle=Busy Game\ndest=%s\ncreated=yes\npid=%s\n' \
         "$tmp/Games/Busy Game" "$$" > "$STATE_DIR/busy.state"
     if ( archive="$tmp/Games/Busy Game"; state_file="$STATE_DIR/busy.state"; remove --delete ) 2>/dev/null; then
         echo "selftest FAILED: removed a folder being unpacked"; exit 1
     fi
     [ -d "$tmp/Games/Busy Game" ] || { echo "selftest FAILED: the busy refusal removed it anyway"; exit 1; }
-    printf 'state=running\nkind=unpack\ntitle=Busy Game\ndest=%s\npid=999999999\n' \
+    printf 'state=running\nkind=unpack\ntitle=Busy Game\ndest=%s\ncreated=yes\npid=999999999\n' \
         "$tmp/Games/Busy Game" > "$STATE_DIR/busy.state"
     ( archive="$tmp/Games/Busy Game"; state_file="$STATE_DIR/busy.state"; remove --delete ) \
         || { echo "selftest FAILED: a dead pid still blocks the remove"; exit 1; }

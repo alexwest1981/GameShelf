@@ -1505,11 +1505,15 @@ def scan_folders(opts, hidden, known_dirs, states, cache, walk=None):
                 # only carries those once there is nothing left to unpack.
                 row["remove"] = {"trash": [GAME_SETUP, "remove", real, "--trash"],
                                  "delete": [GAME_SETUP, "remove", real, "--delete"]}
-                # The game's own folder can earn the same question: it exists
-                # because we unpacked it, and nothing else on the row can delete it.
-                rem = game_removal(opts, state.get("dest"))
-                if rem:
-                    row["removeGame"] = rem
+                # The game's own folder can earn the same question only when
+                # unpack() created it: `created=yes` in the state is the proof.
+                # A ready state without it names a pre-existing folder, and
+                # Remove game must never be offered for one (#18034) — the
+                # folder scan's own row still shows the game without it.
+                if state.get("created") == "yes":
+                    rem = game_removal(opts, state.get("dest"))
+                    if rem:
+                        row["removeGame"] = rem
                 if starter:
                     known_dirs.add(os.path.dirname(starter))
                     # What we unpacked runs under Proton unless the game is told
@@ -2381,6 +2385,7 @@ def selftest():
                 z.writestr(name, "MZ")
 
     zip_of(f"{dl}/Ball.Game.zip", ["Ball.Game/game/Ball.exe"])
+    zip_of(f"{dl}/Hand.Game.zip", ["Hand.Game/game/Hand.exe"])
     zip_of(f"{dl}/Fresh.Game.zip", ["Fresh.Game/game/Fresh.exe"])
     zip_of(f"{dl}/Texture.Pack.zip", ["Texture.Pack/wood.png"])
     zip_of(f"{dl}/Has.Twin.zip", ["Has.Twin/game/Has.Twin.exe"])
@@ -2399,9 +2404,14 @@ def selftest():
         open(f"{states_dir}/{name}", "w").write("\n".join([f"task={real}"] + list(lines)) + "\n")
 
     # Unpacked by GameShelf: the same row now offers Remove archive and the game.
+    # created=yes is the proof removeGame needs; a ready state without it names
+    # a pre-existing folder and earns no Remove game (#18034).
     os.makedirs(f"{tmp}/Games/Ball.Game/game")
     open(f"{tmp}/Games/Ball.Game/game/Ball.exe", "w").write("MZ")
-    state_of(f"{dl}/Ball.Game.zip", "state=ready", "kind=unpack", f"dest={tmp}/Games/Ball.Game")
+    state_of(f"{dl}/Ball.Game.zip", "state=ready", "kind=unpack", f"dest={tmp}/Games/Ball.Game", "created=yes")
+    os.makedirs(f"{tmp}/Games/Hand.Game/game")
+    open(f"{tmp}/Games/Hand.Game/game/Hand.exe", "w").write("MZ")
+    state_of(f"{dl}/Hand.Game.zip", "state=ready", "kind=unpack", f"dest={tmp}/Games/Hand.Game")
     # An archive kept in another folder while the game it holds is already unpacked:
     # the download is not a second offer, and its row would say Unpack forever.
     os.makedirs(f"{tmp}/Games/Shelf.Game/game")
@@ -2494,8 +2504,14 @@ def selftest():
     town = ids3["file:" + os.path.realpath(f"{dl}/Town.to.City.rar")]
     assert town["state"] == "running" and town["status"] == "Unpacking…", town
     assert town["launch"] == [] and town["action"] == "Unpack", town
-    # Remove game names the folder we unpacked into, never the download.
+    # Remove game names the folder we unpacked into, never the download — and
+    # only when the state proves we created it. Hand.Game's ready state names a
+    # pre-existing folder: no removeGame, and its game is not listed twice.
     assert ball["removeGame"]["trash"][-2:] == [os.path.realpath(f"{tmp}/Games/Ball.Game"), "--trash"], ball
+    hand = ids3["file:" + os.path.realpath(f"{dl}/Hand.Game.zip")]
+    assert "removeGame" not in hand, hand
+    assert hand["launch"] == [WINE_RUN, "--proton",
+                              os.path.realpath(f"{tmp}/Games/Hand.Game/game/Hand.exe")], hand
     assert "file:" + os.path.realpath(f"{dl}/Shelf.Game.zip") not in ids3, \
         "an archive whose game is already unpacked is not a row"
     fit = ids3["file:" + os.path.realpath(f"{dl}/Teardown [FitGirl Repack]/Setup.exe")]

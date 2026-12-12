@@ -181,6 +181,16 @@ BarWidget {
   Component.onCompleted: rescan()
   onSettingsChanged: rescan()
 
+  // A game installed while the shell runs (Steam, a manual unpack) otherwise
+  // appears only after a shell restart. Five minutes is slow enough to cost
+  // nothing and fast enough to be right by the next glance.
+  Timer {
+    interval: 300000
+    running: true
+    repeat: true
+    onTriggered: root.rescan()
+  }
+
   WidgetButton {
     id: button
     anchors.fill: parent

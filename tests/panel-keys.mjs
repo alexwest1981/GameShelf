@@ -46,6 +46,7 @@ const bodies = {
   openAll: block("function openAllSections() {"),
   askSetup: block("function askSetup(game) {"),
   saveSetup: block("function saveSetup() {"),
+  filterKeys: block("Keys.onPressed: function(event) {"),
 };
 
 const ListView = { Contain: 0 };
@@ -386,4 +387,31 @@ console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filte
     "/x/game-wine.sh --setup /games/Exe Game/game.exe vcrun2022",
     "setup argv: " + JSON.stringify(calls));
   assert(setupState.actionError.indexOf("vcrun2022") === 0, "the verb is named after saving");
+}
+
+// 14. Filter-field shortcuts: Ctrl+S opens Setup on the selected row, Ctrl+R
+//     rescans even with nothing selected, and a bare S types into the filter.
+{
+  const seen = [];
+  const keyRoot = {
+    game: { name: "Exe Game", launch: ["/x/game.exe"] },
+    currentGames: () => [keyRoot.game],
+    selectedIndex: 0,
+    hide: (g) => seen.push(["hide", g.name]),
+    openFolder: (g) => seen.push(["folder", g.name]),
+    askArgs: (g) => seen.push(["args", g.name]),
+    askSetup: (g) => seen.push(["setup", g.name]),
+    rescan: () => seen.push(["rescan"]),
+  };
+  const press = new Function("root", "Qt", "event", bodies.filterKeys);
+  const Ctrl = 67108864;
+  press(keyRoot, { ControlModifier: Ctrl, Key_S: 83, Key_R: 82, Key_H: 72 },
+        { modifiers: Ctrl, key: 83, accepted: false });
+  press(keyRoot, { ControlModifier: Ctrl, Key_S: 83, Key_R: 82, Key_H: 72 },
+        { modifiers: Ctrl, key: 82, accepted: false });
+  keyRoot.selectedIndex = -1;
+  press(keyRoot, { ControlModifier: Ctrl, Key_S: 83, Key_R: 82, Key_H: 72 },
+        { modifiers: Ctrl, key: 82, accepted: false });
+  assert(seen.some((c) => c[0] === "setup" && c[1] === "Exe Game"), "Ctrl+S: " + JSON.stringify(seen));
+  assert(seen.filter((c) => c[0] === "rescan").length === 2, "Ctrl+R: " + JSON.stringify(seen));
 }

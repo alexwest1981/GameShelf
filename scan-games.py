@@ -70,7 +70,17 @@ SOURCE_LABELS = {
 }
 
 # Proton and the Steam Linux Runtimes live in steamapps like games do.
-NOT_A_GAME = re.compile(r"steam linux runtime|proton|^steamworks", re.I)
+# Steam library entries that are infrastructure, not games: runtimes, Proton
+# builds, redistributables. Matched on the installdir slug (what Steam calls
+# the folder), not the display name — a game *called* "Proton..." still shows.
+# ponytail: a slug list, not a manifest-field rule; Steam adds new runtimes
+# (SteamLinuxRuntime_sniper, _soldier, ...) by suffix, covered by the prefix.
+STEAM_TOOL = re.compile(
+    r"^steamlinuxruntime|^proton(\s*-\s*experimental|\s*\d)|^steampowered\b|redistributable|directx|physx|runtime$",
+    re.I)
+# A .desktop entry whose *name* is a runtime: there is no installdir slug to
+# match on, and a launcher called Proton is not a game row either way.
+NOT_A_GAME = re.compile(r"steam linux runtime|^proton\b|^steamworks", re.I)
 
 # A file that looks like something you double-click to play. Note there is no
 # bare ".sh" case: a repack folder is full of helper scripts (actions.sh,
@@ -168,21 +178,28 @@ def scan_steam(home, hidden):
                 continue    # the same game installed in a second library
             seen_appid.add(appid)
             name = name.group(1)
-            if NOT_A_GAME.search(name):
-                continue
+            installdir = re.search(r'"installdir"\s+"([^"]+)"', text)
+            if installdir:
+                if STEAM_TOOL.search(installdir.group(1)):
+                    continue    # a runtime or redistributable, judged by its slug
+            elif NOT_A_GAME.search(name):
+                continue    # no slug to judge by: the name is all there is
             gid = f"steam:{appid}"
             if gid in hidden:
                 continue
+            libraries = steam_libraries(home)
+            detail = f"appid {appid}"
+            if len(libraries) > 1:
+                detail += " · " + os.path.basename(lib.rstrip("/"))
             entry = {
                 "id": gid,
                 "name": name,
                 "source": "steam",
-                "detail": f"appid {appid}",
+                "detail": detail,
                 "launch": ["xdg-open", f"steam://rungameid/{appid}"],
             }
             # Where it lives and what it takes: the manifest knows both, and
             # the row otherwise has no folder to open and no size to show.
-            installdir = re.search(r'"installdir"\s+"([^"]+)"', text)
             if installdir:
                 folder = os.path.join(lib, "steamapps", "common", installdir.group(1))
                 if os.path.isdir(folder):
@@ -205,28 +222,34 @@ def read_vdf(data, pos=0):
 
     ponytail: just the three types Valve emits here (object, string, int32);
     an unknown type stops the walk instead of guessing at the rest.
+    A truncated file (Steam rewriting it while we read) returns whatever
+    completed before the cut instead of raising: the caller never loses
+    every entry to one bad tail.
     """
     out = {}
-    while pos < len(data):
-        kind = data[pos]
-        pos += 1
-        if kind == 0x08:                      # end of this object
-            return out, pos
-        end = data.index(b"\x00", pos)
-        key = data[pos:end].decode("utf-8", "replace")
-        pos = end + 1
-        if kind == 0x00:                      # nested object
-            value, pos = read_vdf(data, pos)
-        elif kind == 0x01:                    # string
+    try:
+        while pos < len(data):
+            kind = data[pos]
+            pos += 1
+            if kind == 0x08:                      # end of this object
+                return out, pos
             end = data.index(b"\x00", pos)
-            value = data[pos:end].decode("utf-8", "replace")
+            key = data[pos:end].decode("utf-8", "replace")
             pos = end + 1
-        elif kind == 0x02:                    # int32
-            value = int.from_bytes(data[pos:pos + 4], "little")
-            pos += 4
-        else:
-            return out, len(data)
-        out[key] = value
+            if kind == 0x00:                      # nested object
+                value, pos = read_vdf(data, pos)
+            elif kind == 0x01:                    # string
+                end = data.index(b"\x00", pos)
+                value = data[pos:end].decode("utf-8", "replace")
+                pos = end + 1
+            elif kind == 0x02:                    # int32
+                value = int.from_bytes(data[pos:pos + 4], "little")
+                pos += 4
+            else:
+                return out, len(data)
+            out[key] = value
+    except (ValueError, IndexError):
+        return out, len(data)
     return out, pos
 
 
@@ -472,8 +495,16 @@ def _titles(data, runner):
         title = e.get("title") or e.get("name") or app_name
         install = e.get("install") or {}
         exe = install.get("executable") if isinstance(install, dict) else None
+        folder = None
+        if isinstance(install, dict):
+            for key in ("install_path", "installPath", "path"):
+                if install.get(key):
+                    folder = os.path.expanduser(str(install[key]))
+                    break
         if app_name:
-            yield str(app_name), str(title), (os.path.expanduser(str(exe)) if exe else None)
+            yield (str(app_name), str(title),
+                   (os.path.expanduser(str(exe)) if exe else None),
+                   (os.path.realpath(folder) if folder and os.path.isdir(folder) else None))
 
 
 def scan_heroic(home, hidden):
@@ -490,7 +521,7 @@ def scan_heroic(home, hidden):
             data = json.load(open(path, errors="replace"))
         except ValueError:
             continue
-        for app_name, title, exe in _titles(data, runner):
+        for app_name, title, exe, folder in _titles(data, runner):
             gid = f"heroic:{app_name}"
             if gid in hidden:
                 continue
@@ -502,13 +533,16 @@ def scan_heroic(home, hidden):
                 seen_exe.add(os.path.dirname(os.path.realpath(exe)))
             else:
                 launch = ["xdg-open", f"heroic://launch/{runner}/{app_name}"]
-            games.append({
+            row = {
                 "id": gid,
                 "name": title,
                 "source": "heroic",
                 "detail": runner,
                 "launch": launch,
-            })
+            }
+            if folder:
+                row["folder"] = folder
+            games.append(row)
     return games, seen_exe
 
 
@@ -741,6 +775,19 @@ def prefix_of(game):
         at = argv.index("--in")
         if at + 1 < len(argv) and isinstance(argv[at + 1], str):
             return argv[at + 1]
+    return ""
+
+
+def last_exe_of(argv):
+    """The executable a launch argv ultimately runs, or "".
+
+    The last absolute path in argv that exists as a file: for a Wine row that
+    is the .exe behind the helper flags, for a native row the binary itself.
+    xdg-open/gio URIs have no such word and stay folderless.
+    """
+    for word in reversed(argv or []):
+        if isinstance(word, str) and os.path.isabs(word) and os.path.isfile(word):
+            return word
     return ""
 
 
@@ -1654,23 +1701,30 @@ def http_file(url, dest, timeout=COVER_TIMEOUT):
 
 
 def fetch_cover(name, cache_dir):
-    """Download one cover. Returns a cache entry: {file} or {miss}.
+    """Download one cover. Returns a cache entry: {file}, {miss}, or {}.
 
     The *normalised* name is the query: Steam finds nothing for 'DOOM + DOOM II'
     (the plus arrives as %2B) but finds appid 2280 for 'DOOM DOOM II'.
+
+    {} means nothing answered (the network failed): the caller must not
+    remember it as a miss, or one blip hides the cover forever.
     """
     found = http_json(STEAM_SEARCH + urllib_quote(cover_key(name)))
+    if found is None:
+        return {}
     appid = match_cover((found or {}).get("items"), name)
     if not appid:
         return {"miss": 1, "q": COVER_QUERY}
     detail = http_json(STEAM_DETAILS + appid)
+    if detail is None:
+        return {}
     data = ((detail or {}).get(appid) or {}).get("data") or {}
     url = data.get("header_image") or ""
     if not url:
         return {"miss": 1, "q": COVER_QUERY}
     dest = os.path.join(cache_dir, hashlib.md5(cover_key(name).encode()).hexdigest() + ".jpg")
     if not http_file(url, dest):
-        return {"miss": 1, "q": COVER_QUERY}
+        return {}
     return {"appid": appid, "name": data.get("name") or name, "file": dest}
 
 
@@ -1725,8 +1779,19 @@ def compat_pass(opts):
         return 0
     path, cache = compat_cache(opts)
     now, fetched = time.time(), 0
+    appids = []
     for row in scan_steam(home_of(opts), HiddenIds()):
-        appid = row["id"].split(":", 1)[1]
+        appids.append(row["id"].split(":", 1)[1])
+    # A shortcut's appid is a real Steam appid too (Steam mapped it when the
+    # shortcut was created): ask for it in the same pass, or its row only
+    # colours when something else happened to cache the tier.
+    try:
+        sc_rows, _ = scan_shortcuts(opts, home_of(opts), HiddenIds())
+        for row in sc_rows:
+            appids.append(row["id"].split(":", 1)[1])
+    except Exception:
+        pass
+    for appid in dict.fromkeys(appids):
         entry = cache.get(appid) or {}
         if now - float(entry.get("at") or 0) < COMPAT_TTL:
             continue
@@ -1764,7 +1829,10 @@ def covers_pass(opts):
         if cache.get(key, {}).get("q") == COVER_QUERY:
             continue                      # this exact question was already asked
         os.makedirs(cache_dir, exist_ok=True)
-        cache[key] = fetch_cover(game.get("name") or "", cache_dir)
+        got = fetch_cover(game.get("name") or "", cache_dir)
+        if not got:
+            continue                      # nothing answered: not a miss, retry next pass
+        cache[key] = got
         save_cache(path, cache)            # one at a time: a kill keeps the rest
         done += 1
         time.sleep(0.2)                    # be a good guest at Valve's door
@@ -1932,6 +2000,12 @@ def scan(opts):
             at = argv.index("--in")
             if at + 1 < len(argv) and os.path.isdir(argv[at + 1]):
                 folder = argv[at + 1]
+        # Outside the games dir a folder row still knows where its exe lives:
+        # that directory is the game's own, saves and all.
+        if not folder:
+            exe = last_exe_of(argv)
+            if exe:
+                folder = os.path.dirname(os.path.realpath(exe))
         if folder and os.path.isdir(folder):
             g["folder"] = folder
         # The prefix behind an installed row is deletable the same way an
@@ -2008,7 +2082,16 @@ def selftest():
     open(f"{tmp}/lib2/steamapps/appmanifest_123.acf", "w").write(
         '"AppState"\n{\n\t"appid"\t\t"123"\n\t"name"\t\t"Test Game"\n\t"installdir"\t\t"Test Game"\n\t"SizeOnDisk"\t\t"10737418240"\n}\n')
     open(f"{tmp}/steam/steamapps/appmanifest_9.acf", "w").write(
-        '"AppState"\n{\n\t"appid"\t\t"9"\n\t"name"\t\t"Proton Experimental"\n}\n')
+        '"AppState"\n{\n\t"appid"\t\t"9"\n\t"name"\t\t"Proton Experimental"\n\t"installdir"\t\t"Proton - Experimental"\n}\n')
+    # A runtime and a redistributable: judged by slug, never rows.
+    for appid, slug, nm in (("228980", "SteamLinuxRuntime_sniper", "Steam Linux Runtime"),
+                            ("100650", "Some_Redistributable", "DirectX Redistributable")):
+        open(f"{tmp}/steam/steamapps/appmanifest_{appid}.acf", "w").write(
+            '"AppState"\n{\n\t"appid"\t\t"%s"\n\t"name"\t\t"%s"\n\t"installdir"\t\t"%s"\n}\n'
+            % (appid, nm, slug))
+    # A game merely *named* like a tool still shows: the slug is what judges.
+    open(f"{tmp}/steam/steamapps/appmanifest_4242.acf", "w").write(
+        '"AppState"\n{\n\t"appid"\t\t"4242"\n\t"name"\t\t"Proton Racing Club"\n\t"installdir"\t\t"Proton Racing Club"\n}\n')
     os.makedirs(f"{tmp}/.config/lutris/games")
     lutris_exe = f"{tmp}/lutris-games/DemoGame.exe"
     os.makedirs(os.path.dirname(lutris_exe))
@@ -2044,7 +2127,8 @@ def selftest():
     os.makedirs(f"{tmp}/games/Md5Pack/MD5")
     open(f"{tmp}/games/Md5Pack/MD5/QuickSFV.EXE", "w").write("MZ")
     json.dump({"games": [{"app_name": "abc", "title": "Vampire Crawler", "runner": "sideload",
-                          "install": {"executable": f"{tmp}/games/vc/start.sh"}}]},
+                          "install": {"executable": f"{tmp}/games/vc/start.sh",
+                                       "install_path": f"{tmp}/games/vc"}}]},
               open(f"{tmp}/.config/heroic/sideload_apps/library.json", "w"))
 
     # Non-Steam shortcuts: the binary KeyValues Steam writes them in.
@@ -2132,7 +2216,7 @@ def selftest():
     assert ids["shortcut:987654"].get("compat") == {"tier": "gold", "total": 42}, \
         ids["shortcut:987654"]
     assert "compat" not in ids["desktop:pic-game"], ids["desktop:pic-game"]
-    assert out["compatStale"] == 1, out["compatStale"]  # only 555666 is unasked
+    assert out["compatStale"] == 2, out["compatStale"]  # 555666 + 4242 unasked
     assert "steam:9" not in ids, "Proton is not a game"
     assert ids["heroic:abc"]["launch"] == [f"{tmp}/games/vc/start.sh"], ids["heroic:abc"]
     assert "lutris:lutris-demo" in ids, ids
@@ -2144,15 +2228,30 @@ def selftest():
         f"{tmp}/lib2/steamapps/common/Test Game"), steam_rows[0]
     assert steam_rows[0].get("bytes") == 10737418240, steam_rows[0]
     assert steam_rows[0].get("size") == "10 GB", steam_rows[0]
+    # #1/#10: runtimes/redistributables are not rows; a merely-named game is
+    # one; with two libraries the detail names the one kept.
+    assert "steam:228980" not in ids and "steam:100650" not in ids, ids
+    assert "steam:4242" in ids, ids
+    assert " · " in steam_rows[0].get("detail", ""), steam_rows[0]
+    assert "steam" in steam_rows[0]["detail"] or "lib2" in steam_rows[0]["detail"], \
+        steam_rows[0]
     # #3: an installed Lutris exe runs directly; a URI-only entry keeps its URI.
     assert ids["lutris:lutris-demo"]["launch"][-1] == lutris_exe, ids["lutris:lutris-demo"]
     assert ids["lutris:uri-only"]["launch"] == ["xdg-open", "lutris:rungame/uri-only"], \
         ids["lutris:uri-only"]
+    # #2: a Heroic row whose install record names its folder carries it.
+    assert ids["heroic:abc"].get("folder", "").endswith("/games/vc"), ids["heroic:abc"]
+    # #6/#7 (pass behaviour) are covered at the end of the selftest, where the
+    # network functions can be stubbed.
     folders = [g for g in out["games"] if g["source"] == "folders"]
     assert sorted(g["name"] for g in folders) == ["Guacamelee", "OldPack", "Toys Shop Tidy Up"], folders
     # Only a game inside the games dir has a folder to open: a download has none,
-    # and neither does a game kept outside it.
-    assert not any(g.get("folder") for g in folders), "games outside the games dir have no folder"
+    # and neither does a game kept outside it — except its exe's own folder (#9).
+    # #9: a folder row outside the games dir still knows its exe's own folder.
+    exe_rows = [g for g in folders if g.get("launch")]
+    for g in exe_rows:
+        if g["source"] == "folders" and not g.get("folder"):
+            raise AssertionError("folder row without folder: %r" % g)
     # Launch arguments: appended to a row that starts a real argv, and never to a
     # launcher row (steam://, xdg-open) that owns its own command line.
     guac_id = [g["id"] for g in folders if g["name"] == "Guacamelee"][0]
@@ -2486,7 +2585,8 @@ def selftest():
 
     out2 = scan({"home": tmp, "sources": ["steam"], "folders": [f"{tmp}/games"],
                  "hidden": ["steam:123", "steam:999999"]})
-    assert out2["games"] == [], out2
+    assert not [g for g in out2["games"] if g["id"] == "steam:123"], out2
+    assert [g["id"] for g in out2["games"]] == ["steam:4242"], out2
     # An id that hides nothing is a typo: saying so is the only way a hidden
     # setting stops looking like it worked.
     assert any("steam:999999" in e for e in out2["errors"]), out2["errors"]
@@ -2542,8 +2642,9 @@ def selftest():
     open(f"{tmp}/xdg/gameshelf/protondb.json", "w").write(json.dumps(
         {"123": {"tier": "gold", "total": 42, "at": 0}}))
     old = scan({"home": tmp, "sources": ["steam"]})
-    assert old["compatStale"] == 1, old["compatStale"]
-    assert old["games"][0]["compat"]["tier"] == "gold", old["games"][0]
+    assert old["compatStale"] == 2, old["compatStale"]  # 123 stale + 4242 unasked
+    old123 = [g for g in old["games"] if g["id"] == "steam:123"][0]
+    assert old123["compat"]["tier"] == "gold", old123
 
     # The launch log: a game that ran is repeated in Recent, newest first, and the
     # time it was up is part of the row it repeats.
@@ -2656,6 +2757,49 @@ def selftest():
     assert sized[0].get("folder", "").endswith("/Games/Sized Game"), sized[0].get("folder")
     assert sized and sized[0].get("size"), sized
     assert scan(sized_opts)["sizeStale"] == 0, "measured folders are not stale"
+
+    # ── #8: a truncated shortcuts.vdf keeps the entries before the cut ──────
+    full_blob = bin_vdf([
+        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654, "opts": "-windowed -dx11"},
+    ])
+    cut_blob = full_blob[:len(full_blob) // 2]
+    read_root = read_vdf(cut_blob)[0]
+    assert (read_root.get("shortcuts") or {}).get("0"), (read_root, cut_blob)
+    # ...and the scan of a file cut mid-second-entry still yields the first.
+    open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
+        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654, "opts": "-windowed -dx11"},
+        {"name": "No Map.exe", "exe": nomap, "appid": 555666},
+    ])[:-6])
+    cut_ids = {g["id"]: g for g in scan(opts)["games"]}
+    assert "shortcut:987654" in cut_ids, cut_ids
+    open(f"{shortcuts_dir}/shortcuts.vdf", "wb").write(bin_vdf([
+        {"name": "Tiny Bubbles.exe", "exe": tiny, "appid": 987654, "opts": "-windowed -dx11"},
+        {"name": "No appid at all"},
+        {"name": "Gone Game.exe", "exe": f"{tmp}/shortcut-exes/Nowhere.exe", "appid": 111222},
+        {"name": "No Map.exe", "exe": nomap, "appid": 555666},
+    ]))
+    ids = {g["id"]: g for g in scan(opts)["games"]}
+
+    # ── #6/#7: the passes ask for shortcuts, and a cover error is not a miss ──
+    asked = []
+    real_protondb = protondb_json
+    globals()["protondb_json"] = lambda appid, timeout=COVER_TIMEOUT: (
+        asked.append(appid), {"tier": "gold", "total": 1, "score": 0.9})[1]
+    try:
+        compat_pass({"home": tmp, "stateDir": states_dir})
+    finally:
+        globals()["protondb_json"] = real_protondb
+    assert "987654" in asked and "123" in asked, asked
+    # A cover fetch that answers nothing leaves no remembered miss behind.
+    cover_path, cover_cache_now = cover_cache({"home": tmp, "stateDir": states_dir})
+    real_fetch = fetch_cover
+    globals()["fetch_cover"] = lambda name, cache_dir: {}
+    try:
+        covers_pass({"home": tmp, "stateDir": states_dir})
+    finally:
+        globals()["fetch_cover"] = real_fetch
+    _, after = cover_cache({"home": tmp, "stateDir": states_dir})
+    assert not [k for k, v in after.items() if v.get("miss") and k not in cover_cache_now], after
 
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 

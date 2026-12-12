@@ -1185,10 +1185,12 @@ Item {
           Keys.onPressed: function(event) {
             if (!(event.modifiers & Qt.ControlModifier)) return
             var game = root.currentGames()[root.selectedIndex]
-            if (!game) return
+            if (!game && event.key !== Qt.Key_R) return
             if (event.key === Qt.Key_H) { root.hide(game); event.accepted = true }
             else if (event.key === Qt.Key_O) { root.openFolder(game); event.accepted = true }
             else if (event.key === Qt.Key_E) { root.askArgs(game); event.accepted = true }
+            else if (event.key === Qt.Key_S) { root.askSetup(game); event.accepted = true }
+            else if (event.key === Qt.Key_R) { root.rescan(); event.accepted = true }
           }
           Keys.onReturnPressed: root.launchSelected()
           Keys.onEnterPressed: root.launchSelected()

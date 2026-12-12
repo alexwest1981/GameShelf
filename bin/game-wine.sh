@@ -7,6 +7,7 @@
 #   game-wine.sh --prefix /path/to/Game.exe              print its prefix path
 #   game-wine.sh --setup /path/to/Game.exe vcrun2022     winetricks into it (Wine)
 #   game-wine.sh --in /some/prefix /path/Game.exe        use a prefix given to you
+#   game-wine.sh --list                                  print every Proton build, chosen marked
 #
 # One prefix per game folder, under ~/.local/share/gameshelf/wine/<folder>-<hash>,
 # so a winetricks tweak (or a 32-bit game) in one prefix cannot break the next.
@@ -33,6 +34,7 @@ while [ $# -gt 0 ]; do
         --prefix)   mode=prefix; shift ;;
         --setup)    mode=setup;  shift ;;
         --selftest) mode=selftest; shift ;;
+        --list)     mode=list; shift ;;
         --proton)   proton=1; shift ;;
         --in)       given_prefix=$2; shift 2 ;;
         --)         shift; break ;;
@@ -71,6 +73,17 @@ if [ "$mode" = selftest ]; then
     done
     pick=$(HOME="$tmp/home" GAMESHELF_WINE_DIR="$tmp/wine" "$0" --proton "$tmp/dir/Game.exe" 2>&1)
     [ "$pick" = "Proton 10.0" ] || ok=""
+    # --list names every candidate and marks the chosen one; a pin wins.
+    listed=$(HOME="$tmp/home" GAMESHELF_WINE_DIR="$tmp/wine" "$0" --list 2>&1)
+    case "$listed" in
+        *"Proton 9.0"*"Proton 10.0  <- chosen"*"Proton - Experimental"*) ;;
+        *) ok="" ;;
+    esac
+    pinned=$(HOME="$tmp/home" GAMESHELF_PROTON="Proton 9.0" "$0" --list 2>&1)
+    case "$pinned" in
+        *"Proton 9.0"*) ;;
+        *) ok="" ;;
+    esac
     if [ -n "$ok" ] && [ -d "$(dirname "$p")" ]; then
         echo "selftest ok: $p | --in $p2 | --setup $setup_out | proton $pick"
     else
@@ -79,6 +92,57 @@ if [ "$mode" = selftest ]; then
         exit 1
     fi
     rm -rf "$tmp"
+    exit 0
+fi
+
+# --list needs no executable: it answers "which Proton would run?", a question
+# about the builds on disk, not about a game.
+proton_candidates() {  # every build Proton would consider, one per line
+    for candidate in "$HOME/.local/share/Steam/steamapps/common/Proton"* \
+                     "$HOME/.steam/steam/steamapps/common/Proton"*; do
+        [ -x "$candidate/proton" ] && printf '%s\n' "$candidate"
+    done
+}
+
+proton_build() {  # the build --proton would run, or nothing
+    if [ -n "${GAMESHELF_PROTON:-}" ]; then
+        printf '%s\n' "$GAMESHELF_PROTON"
+        return 0
+    fi
+    # A numbered build wins over Experimental/Latest: those track Steam's daily
+    # changes and are the usual suspect when an older game stops starting. Name
+    # order alone would pick "Proton - Experimental" over "Proton 9.0".
+    numbered=
+    for candidate in "$HOME/.local/share/Steam/steamapps/common/Proton "[0-9]* \
+                     "$HOME/.steam/steam/steamapps/common/Proton "[0-9]*; do
+        [ -x "$candidate/proton" ] && numbered="$numbered$candidate
+"
+    done
+    if [ -n "$numbered" ]; then
+        printf '%s\n' "$numbered" | sort -V | tail -1
+        return 0
+    fi
+    # Nothing numbered: any installed build will do, Experimental first.
+    for candidate in "$HOME/.local/share/Steam/steamapps/common/Proton"* \
+                     "$HOME/.steam/steam/steamapps/common/Proton"*; do
+        [ -x "$candidate/proton" ] && { printf '%s\n' "$candidate"; return 0; }
+    done
+    return 1
+}
+
+if [ "$mode" = list ]; then
+    chosen=$(proton_build 2>/dev/null || true)
+    if [ -n "${GAMESHELF_PROTON:-}" ]; then
+        printf '%s\n' "$GAMESHELF_PROTON"
+        [ "$chosen" = "$GAMESHELF_PROTON" ] && printf '  <- chosen (GAMESHELF_PROTON)\n'
+    fi
+    proton_candidates | sort -V | while IFS= read -r c; do
+        if [ "$c" = "$chosen" ]; then
+            printf '%s  <- chosen\n' "$c"
+        else
+            printf '%s\n' "$c"
+        fi
+    done
     exit 0
 fi
 
@@ -108,31 +172,29 @@ fi
 # silent no-launch ("wine: chdir to <prefix>: No such file or directory").
 mkdir -p "$(dirname "$data")" "$data"
 
-proton_build() {  # the build --proton would run, or nothing
-    if [ -n "${GAMESHELF_PROTON:-}" ]; then
-        printf '%s\n' "$GAMESHELF_PROTON"
-        return 0
-    fi
-    # A numbered build wins over Experimental/Latest: those track Steam's daily
-    # changes and are the usual suspect when an older game stops starting. Name
-    # order alone would pick "Proton - Experimental" over "Proton 9.0".
-    numbered=
-    for candidate in "$HOME/.local/share/Steam/steamapps/common/Proton "[0-9]* \
-                     "$HOME/.steam/steam/steamapps/common/Proton "[0-9]*; do
-        [ -x "$candidate/proton" ] && numbered="$numbered$candidate
-"
-    done
-    if [ -n "$numbered" ]; then
-        printf '%s\n' "$numbered" | sort -V | tail -1
-        return 0
-    fi
-    # Nothing numbered: any installed build will do, Experimental first.
+
+proton_candidates() {  # every build Proton would consider, one per line
     for candidate in "$HOME/.local/share/Steam/steamapps/common/Proton"* \
                      "$HOME/.steam/steam/steamapps/common/Proton"*; do
-        [ -x "$candidate/proton" ] && { printf '%s\n' "$candidate"; return 0; }
+        [ -x "$candidate/proton" ] && printf '%s\n' "$candidate"
     done
-    return 1
 }
+
+if [ "$mode" = list ]; then
+    chosen=$(proton_build 2>/dev/null || true)
+    if [ -n "${GAMESHELF_PROTON:-}" ]; then
+        printf '%s\n' "$GAMESHELF_PROTON"
+        [ "$chosen" = "$GAMESHELF_PROTON" ] && printf '  <- chosen (GAMESHELF_PROTON)\n'
+    fi
+    proton_candidates | sort -V | while IFS= read -r c; do
+        if [ "$c" = "$chosen" ]; then
+            printf '%s  <- chosen\n' "$c"
+        else
+            printf '%s\n' "$c"
+        fi
+    done
+    exit 0
+fi
 
 if [ "$mode" = prefix ]; then
     printf '%s\n' "$data"

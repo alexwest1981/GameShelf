@@ -197,6 +197,75 @@ Same shape. Everything below lands on `feat/ten-improvements`; `main` at
       (prefix removal, starter choice, source toggles) where they belong.
       *Done:* `grep -n "not passed on\|One row per folder\|not offered\|runs from the panel" README.md` finds nothing.
 
+## The ten after that (2026-12-12, third round)
+
+Same shape. Everything below lands on `feat/ten-improvements`; `main` at
+`8adcd7e` stays frozen for marketplace issue #18034.
+
+- [x] **1. Skip Steam runtimes and tools properly.** `scan_steam()` filters by
+      `NOT_A_GAME` on the display name only (currently: Proton). A manifest for
+      `SteamLinuxRuntime*`, a redistributable, or a tool still becomes a row.
+      Filter on the `installdir` slug and a known-tool set instead.
+      *Done:* fixture manifests for a runtime and a redist become no row; a
+      game whose *name* merely contains the word stays.
+- [x] **2. Heroic: folder and size from the install record.** `_titles()`
+      yields the executable but `scan_heroic()` drops the install path, so a
+      Heroic row has no **Folder** button and no size... `install_path`/
+      `installPath` ride in the same entry. Carry the folder onto the row.
+      *Done:* fixture sideload entry with an install path gets `folder`.
+- [x] **3. Bar rescan on a timer.** `BarWidget.qml` scans once at load and on
+      settings change; a game installed while the shell runs (Steam, a manual
+      unpack) never appears in the count until the shell restarts. A slow
+      `Timer` (5 min) rescans; the passes already queue behind it.
+      *Done:* the widget test... the panel-keys harness cannot drive the bar,
+      so: a `Timer` exists with the interval, and a manual
+      `python3 scan-games.py` run between two widget scans is the check.
+- [x] **4. Filter field shortcuts.** Ctrl+H/O/E exist for Hide/Folder/Args.
+      Add Ctrl+S for Setup (the new dialog), Ctrl+R for Refresh, and make
+      Escape close the setup dialog (it already does via its own handler —
+      verify, don't assume). All on the filter field, where the keyboard lives.
+      *Done:* panel test drives Ctrl+S/Ctrl+R through the extracted bodies and
+      records `askSetup`/`rescan` being called.
+- [x] **5. `game-wine.sh`: `--list` what Proton would pick.** `proton_build()`
+      is debugged blind: a user with five builds cannot see why 9.0 wins over
+      10.0, and `GAMESHELF_PROTON` pinning is undiscoverable. `--list` prints
+      every candidate build with the chosen one marked.
+      *Done:* self-test fixture with Experimental + 9.0 + 10.0 prints all
+      three, 10.0 marked; `GAMESHELF_PROTON` pinned prints that one marked.
+- [x] **6. ProtonDB pass must also ask for shortcuts.** `compat_pass()` walks
+      `scan_steam()` only, so a shortcut's appid is never fetched — its row
+      colours only if something else cached the tier. Walk the shortcuts'
+      appids too (same cache, same TTL).
+      *Done:* fixture with a mapped shortcut and an empty cache fetches its
+      appid in the pass (stubbed `protondb_json` records the call).
+- [x] **7. Covers pass must not re-ask forever.** A `miss` is remembered
+      (`q` gate), but a *failed* fetch returns `{"miss": 1, "q": ...}` too —
+      a network blip is remembered as a permanent miss. Distinguish: miss
+      (asked, no match) vs error (nothing answered). Error entries retry.
+      *Done:* fixture where `fetch_cover` errors leaves no remembered miss;
+      the next pass tries again.
+- [x] **8. `read_vdf`: survive a truncated file.** `data.index(...)` raises
+      `ValueError` on a half-written `shortcuts.vdf` (Steam rewriting it
+      while we read). `scan_shortcuts` catches `Exception` around the whole
+      file — one bad entry loses *every* shortcut. Catch per-entry: a
+      truncated tail keeps the entries before it.
+      *Done:* fixture with a valid first entry and a truncated second yields
+      the first row, not zero rows.
+- [x] **9. Folder rows: the exe's own folder, not the container's.** A bare
+      `.exe` row's **Folder** opens `row_game_dir()`'s first level under the
+      games dir... for a game outside `~/Games` there is no folder at all.
+      Put `folder` = the exe's directory on every folder row.
+      *Done:* fixture exe outside the games dir carries `folder`; panel test
+      already covers the button.
+- [x] **10. `steam://` rows: launch by appid is fine, but say which library.**
+      Two libraries, one appid — dedup keeps the first (sorted `steam_libraries`
+      order is arbitrary). The row's detail should name the library it came
+      from, so a wrong-library row is at least diagnosable; and `folder`
+      already does this implicitly. Detail: `appid 123 · <library basename>`
+      only when there is more than one library.
+      *Done:* two-library fixture shows the library in `detail`; one-library
+      fixture keeps the plain `appid` detail.
+
 ## Where the line is
 
 - **Not doing:** removing dead shortcuts from `shortcuts.vdf` (Steam's file, needs

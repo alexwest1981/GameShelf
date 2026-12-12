@@ -602,18 +602,25 @@ def walk_cache(opts):
     return data if isinstance(data, dict) else {}
 
 
-def dir_stamp(path):
-    """A folder's own mtime plus its children's.
+def dir_stamp(path, depth=0):
+    """A folder's mtime, deepest within `depth` levels of children.
 
-    A game's files changing moves at least one of them, and the top level is the
-    only level we can afford to stat when the answer must arrive in milliseconds.
+    A game's files changing moves at least one stamp along the path, and this
+    is the price of one scandir per level — milliseconds, not the walk itself.
+    `cached_walk` uses depth 1 so a starter added *inside* an existing game
+    folder is seen without the root moving; `sizes_pass` keeps depth 0.
     """
     try:
         stamp = os.stat(path).st_mtime_ns
+        if depth < 0:
+            return stamp
         with os.scandir(path) as it:
             for entry in it:
                 try:
-                    stamp = max(stamp, entry.stat().st_mtime_ns)
+                    if entry.is_dir(follow_symlinks=False) and depth > 0:
+                        stamp = max(stamp, dir_stamp(entry.path, depth - 1))
+                    else:
+                        stamp = max(stamp, entry.stat().st_mtime_ns)
                 except OSError:
                     pass
         return stamp
@@ -622,17 +629,18 @@ def dir_stamp(path):
 
 
 def cached_walk(root, build, cache):
-    """A folder walk, keyed by the root's own mtime.
+    """A folder walk, keyed by the root's and each direct child's stamps.
 
     Cold, the 772 directories this walks cost 7 s; nothing in them changes between
     two panel opens, and any write to a directory changes its mtime, so a cached
-    answer cannot outlive the folder it describes.
-    shortcut: a starter added inside an existing game folder is not seen until that
-    root changes; per-directory caching if that ever bites.
+    answer cannot outlive the folder it describes. The key is `walk_stamp`:
+    the root plus depth-1 children, so a starter dropped into an existing game
+    folder is seen on the next scan without the root itself moving. Deeper than
+    one level the child's own stamp still moves when its contents change.
     """
     path = os.path.realpath(os.path.expanduser(root))
     key = path + "|" + build.__name__
-    stamp = dir_stamp(path)
+    stamp = dir_stamp(path, 1)
     if stamp is None:
         return []
     hit = cache.get(key) or {}
@@ -759,6 +767,14 @@ def game_dirs(games, opts):
         if folder:
             by_dir.setdefault(folder, set()).add(str(g.get("name")))
     folders = {d for d, names in by_dir.items() if len(names) == 1 and os.path.isdir(d)}
+    # A row whose folder lives outside the games dir (a shortcut's exe folder, a
+    # Lutris install) is measured the same way: its own folder, once, when no
+    # other row shares it. The exe's directory is the game's own — saves and all.
+    for g in games:
+        folder = g.get("folder")
+        if folder and os.path.isdir(folder):
+            by_dir.setdefault(folder, set()).add(str(g.get("name")))
+    folders |= {d for d, names in by_dir.items() if len(names) == 1 and os.path.isdir(d)}
     # An installer's prefix is a folder like any other for du's purposes: it is
     # where the disk went, and the row only names it through --in.
     for g in games:
@@ -1632,13 +1648,19 @@ COVER_QUERY = 2   # bump when the query changes: a cached miss is then retried
 RECENT_MAX = 10   # how many rows the Recent section repeats
 
 
-def cover_key(name):
+def cover_key(name, source=""):
     """'Tidy.Up.the.Royal.Armory.v1.2' and 'Tidy Up the Royal Armory' are one.
 
     A colon becomes a space, so runs of spaces are collapsed too — otherwise
     'ReStory …' and 'Restory: …' would never meet.
+
+    The cache key carries the source too: two games sharing a title across
+    sources (a Steam row and a folder row) must not share one miss or one
+    cover — one's answer is not the other's. The search term stays the bare
+    name; `fetch_cover` keys its file by name alone.
     """
-    return " ".join(re.sub(r"[^a-z0-9 ]+", " ", clean_title(name).lower()).split())
+    key = " ".join(re.sub(r"[^a-z0-9 ]+", " ", clean_title(name).lower()).split())
+    return f"{source}:{key}" if source else key
 
 
 def cover_cache(opts):
@@ -1823,7 +1845,7 @@ def covers_pass(opts):
     for game in games:
         if game.get("iconFile") or game.get("iconName") or game.get("state"):
             continue                       # it has art, or it is a download row
-        key = cover_key(game.get("name") or "")
+        key = cover_key(game.get("name") or "", game.get("source") or "")
         if not key or (key in cache and cache[key].get("miss") is None):
             continue
         if cache.get(key, {}).get("q") == COVER_QUERY:
@@ -1935,13 +1957,13 @@ def scan(opts):
     for g in games:
         if g.get("iconFile") or g.get("iconName") or g.get("state"):
             continue
-        entry = covers.get(cover_key(g.get("name") or "")) or {}
+        entry = covers.get(cover_key(g.get("name") or "", g.get("source") or "")) or {}
         if entry.get("file") and os.path.exists(entry["file"]):
             g["iconFile"] = entry["file"]
         elif covers_on and entry.get("q") != COVER_QUERY:
             # Only a question that was never asked counts: a remembered miss is
             # an answer, and asking again would open a process on every panel.
-            missing.add(cover_key(g.get("name") or ""))
+            missing.add(cover_key(g.get("name") or "", g.get("source") or ""))
     games.sort(key=lambda g: (g["source"], str(g["name"]).lower()))
     # The launch log game-watch.sh keeps: when a game last ran, and how long its
     # window was up. A minute is the first length worth printing.
@@ -2447,7 +2469,9 @@ def selftest():
     open(cover, "wb").write(b"\xff\xd8" + b"0" * 4096)
     toys = next(g for g in out3["games"]
                 if g["source"] == "folders" and not g.get("state"))
-    json.dump({cover_key(toys["name"]): {"appid": "1", "file": cover}},
+    # #7: the cover cache key carries the source, so the folder row's picture
+    # is filed under folders:<name>, never under the bare name.
+    json.dump({cover_key(toys["name"], toys["source"]): {"appid": "1", "file": cover}},
               open(f"{tmp}/covers.json", "w"))
     covered = {g["id"]: g for g in scan(opts3)["games"]}
     assert covered[toys["id"]].get("iconFile") == cover, covered[toys["id"]]
@@ -2800,6 +2824,33 @@ def selftest():
         globals()["fetch_cover"] = real_fetch
     _, after = cover_cache({"home": tmp, "stateDir": states_dir})
     assert not [k for k, v in after.items() if v.get("miss") and k not in cover_cache_now], after
+
+    # ── #1: a starter added inside an already-cached folder is seen ────────
+    # cached_walk keyed the root's own stamp only, so a game folder gaining a
+    # start.sh stayed invisible until the root moved. Depth 1 catches it.
+    deep_root = f"{tmp}/deep"
+    os.makedirs(f"{deep_root}/NewGame")
+    cache = {}
+    assert cached_walk(deep_root, walk_launchers, cache) == []
+    open(f"{deep_root}/NewGame/start.sh", "w").write("#!/bin/sh\n")
+    os.chmod(f"{deep_root}/NewGame/start.sh", 0o755)
+    got = cached_walk(deep_root, walk_launchers, cache)
+    assert [r[1] for r in got] == [f"{deep_root}/NewGame/start.sh"], got
+    # ...and an unchanged tree still hits the cache (no second walk needed).
+    assert cached_walk(deep_root, walk_launchers, cache) == got
+
+    # ── #2: a row's own folder outside the games dir is measured ───────────
+    os.makedirs(f"{tmp}/outside-game", exist_ok=True)
+    measured = game_dirs([{"name": "Out Game", "folder": f"{tmp}/outside-game"}], opts)
+    assert f"{tmp}/outside-game" in {os.path.realpath(d) for d in measured}, measured
+    # Two rows sharing one folder: a container, measured for neither.
+    shared = game_dirs([{"name": "A", "folder": f"{tmp}/outside-game"},
+                        {"name": "B", "folder": f"{tmp}/outside-game"}], opts)
+    assert f"{tmp}/outside-game" not in {os.path.realpath(d) for d in shared}, shared
+
+    # ── #7: same title, two sources, two cache entries ─────────────────────
+    assert cover_key("Same Name", "steam") != cover_key("Same Name", "folders")
+    assert cover_key("Same Name", "steam") == "steam:same name"
 
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 

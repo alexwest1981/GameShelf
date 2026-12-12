@@ -7,11 +7,49 @@
 #
 #   bash install.sh            # copy files, validate, enable
 #   bash install.sh --no-enable
+#   bash install.sh --dry-run  # say what would happen, touch nothing
 set -euo pipefail
 
 PLUGIN_ID=io.github.alexwest1981.gameshelf
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
+DRY_RUN=""
+for arg in "$@"; do
+    [ "$arg" = "--dry-run" ] && DRY_RUN=1
+done
+
+# Verify the destination belongs to GameShelf before copying anything into it:
+# a folder that exists but is some other plugin's (or a stray tree) is not ours
+# to overwrite. An existing destination must carry our manifest id; a fresh
+# destination is created below. --dry-run reports the same verdict without
+# copying: the refusal is the answer either way.
+if [ -n "$DRY_RUN" ]; then
+  echo "== dry run: $PLUGIN_ID -> $DEST (nothing will be written)"
+  if [ -e "$DEST/manifest.json" ]; then
+    mid=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('id') or '')" "$DEST/manifest.json" 2>/dev/null || true)
+    if [ "$mid" = "$PLUGIN_ID" ]; then
+      echo "  destination is ours (manifest id matches) — would copy over it"
+    else
+      echo "  REFUSED: destination manifest id is '${mid:-unreadable}', not '$PLUGIN_ID'"
+      exit 1
+    fi
+  elif [ -e "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
+    echo "  REFUSED: folder exists with no GameShelf manifest at $DEST"
+    exit 1
+  else
+    echo "  destination is fresh — would create it"
+  fi
+  for f in manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh bin/game-watch.sh; do
+    [ -f "$SRC/$f" ] || { echo "  missing: $f"; exit 1; }
+    echo "  would copy $f"
+  done
+  case "${1:-}" in
+    --no-enable) echo "  would not enable (--no-enable)" ;;
+    *)           echo "  would enable in the bar" ;;
+  esac
+  echo "== dry run done. Nothing written."
+  exit 0
+fi
 
 # Verify the destination belongs to GameShelf before copying anything into it:
 # a folder that exists but is some other plugin's (or a stray tree) is not ours

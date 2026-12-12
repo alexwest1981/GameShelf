@@ -266,6 +266,77 @@ Same shape. Everything below lands on `feat/ten-improvements`; `main` at
       *Done:* two-library fixture shows the library in `detail`; one-library
       fixture keeps the plain `appid` detail.
 
+## The ten after that (2026-12-12, fourth round)
+
+Same shape. Everything below lands on `feat/ten-improvements`; `main` at
+`8adcd7e` stays frozen for marketplace issue #18034.
+
+- [x] **1. `cached_walk` keyed on the children, not only the root.**
+      `dir_stamp(root)` is the folder's own mtime plus its direct children's, so
+      a starter added *inside* an existing game folder is invisible until the
+      root moves (the `ponytail:` in `cached_walk`). Key on the max mtime over
+      root and depth-1 children instead.
+      *Done:* fixture where `start.sh` appears inside an already-cached folder
+      shows up in the next scan without the root's stamp changing on its own…
+      the child's own mtime is what moves, and that is the key.
+- [x] **2. `--sizes` measures a row's own folder wherever it is.**
+      `game_dirs()` yields `row_game_dir()` (games-dir children only) plus
+      `--in` prefixes, so a shortcut/Lutris row whose exe lives in its own
+      folder outside `~/Games` never gets `bytes`. Measure `folder` too when
+      the row carries one and no other row shares it.
+      *Done:* fixture shortcut row with an outside folder gets `bytes` after
+      the pass; a shared container is still never measured once for many games.
+- [x] **3. `remove` refuses a folder that is being unpacked right now.**
+      `game-setup.sh remove()` guards the roots but not an in-flight task: a
+      live state file whose `dest` is the target must refuse `--delete` (and
+      `--trash`) while its pid lives.
+      *Done:* self-test with a live pid state for the same folder refuses;
+      a dead pid frees the remove again.
+- [x] **4. The watch poll follows the process, not only the window.**
+      `game-watch.sh`'s loop breaks when the window *classes* vanish, so a game
+      that lost its window but whose process lives (a console-mode crash
+      handler, a fullscreen alt-tab quirk) stops counting time early. Keep
+      polling while either the class is up or a new game process is present.
+      *Done:* self-test where the window goes but `game.exe` stays in the ps
+      list keeps the played time running.
+- [x] **5. The bar must not rescan over a running pass.**
+      `BarWidget.rescan()` assigns `scanProc.running = true` unconditionally;
+      the 5-minute Timer fires mid-pass and the queue refills from a scan that
+      still reports the same work stale. Guard: skip when `passRunning` or the
+      scan itself is already running (the pass's `onExited` rescans anyway).
+      *Done:* harness test — `rescan()` during `passRunning` launches nothing.
+- [x] **6. A failing background pass gives up after three tries.**
+      `passProc.onExited` ignores the exit code and `kickPasses` requeues the
+      same pass at every rescan: a pass that crashes on every run retries
+      forever, five minutes apart, for the life of the shell. Count failures
+      per pass; drop it after three; a clean scan resets the count.
+      *Done:* harness test — three failed exits drop the pass from the queue;
+      a successful scan re-arms it.
+- [x] **7. `cover_key` includes the source.**
+      Two games sharing a title across sources (a Steam row and a folder row)
+      share one cache key, so one source's miss hides the other's cover and a
+      hit from one dresses the other. Key on name + source.
+      *Done:* fixture with the same title in steam and folders yields two
+      cache entries after the pass.
+- [x] **8. Grid keyboard: Home/End/PageUp/PageDown.**
+      The grid moves by arrows and `±gridColumns`; Home/End/PgUp/PgDn do
+      nothing there while list users expect them. Handle them on the filter
+      field when `gridMode`: Home→0, End→last, PgUp/PgDn→∓3 rows.
+      *Done:* panel test drives Home/End in grid mode and the index lands on
+      0 and n−1.
+- [x] **9. `install.sh --dry-run`.**
+      The installer copies and enables blind. `--dry-run` prints what it would
+      copy, which manifest id it would find (ours, foreign, or none) and whether
+      it would enable, then touches nothing.
+      *Done:* sandboxed HOME — `--dry-run` leaves the destination untouched and
+      exits 0; the foreign-folder refusal still fires without the flag.
+- [x] **10. `game-wine.sh --list` warns when the pin is not on disk.**
+      `GAMESHELF_PROTON` returns from `proton_build()` even when no such build
+      exists, so `--list` marks it chosen while every `--proton` launch fails
+      in silence. `--list` names a missing pin as such and exits non-zero.
+      *Done:* self-test — pinned-but-absent prints the warning and exits 1;
+      pinned-and-present still marks it chosen.
+
 ## Where the line is
 
 - **Not doing:** removing dead shortcuts from `shortcuts.vdf` (Steam's file, needs

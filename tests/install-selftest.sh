@@ -69,4 +69,19 @@ H5="$TMP/h5"; mkdir -p "$H5/$DEST_REL"
 if run_install "$H5"; then fail "installed into a non-empty folder with no manifest"; fi
 [ -f "$H5/$DEST_REL/stray.txt" ] || fail "stray folder was removed"
 
-echo "selftest ok: foreign refused untouched, ours installs, empty/fresh installs, manifestless refused"
+# 5. --dry-run: says what would happen, writes nothing. A fresh destination
+#    stays unmade, an existing one unmodified; the foreign refusal still fires.
+H6="$TMP/h6"; mkdir -p "$H6"
+HOME="$H6" PATH="$TMP/bin:$PATH" bash "$ROOT/install.sh" --dry-run >"$TMP/dry.out" 2>&1 \
+  || fail "--dry-run refused a fresh destination"
+grep -q "would copy manifest.json" "$TMP/dry.out" || fail "--dry-run did not name the files"
+grep -q "destination is fresh" "$TMP/dry.out" || fail "--dry-run did not judge the destination"
+[ ! -e "$H6/$DEST_REL" ] || fail "--dry-run created the destination folder"
+H7="$TMP/h7"; mkdir -p "$H7/$DEST_REL"
+printf '{"id":"someone.else"}\n' > "$H7/$DEST_REL/manifest.json"
+if HOME="$H7" PATH="$TMP/bin:$PATH" bash "$ROOT/install.sh" --dry-run >"$TMP/dry7.out" 2>&1; then
+  fail "--dry-run accepted a foreign destination"
+fi
+grep -q "REFUSED" "$TMP/dry7.out" || fail "--dry-run foreign refusal was not said"
+
+echo "selftest ok: foreign refused untouched, ours installs, empty/fresh installs, manifestless refused, --dry-run writes nothing"

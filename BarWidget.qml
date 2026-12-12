@@ -116,8 +116,7 @@ BarWidget {
       var data = JSON.parse(String(text).trim())
       root.games = data.games || []
       root.scanError = (data.errors && data.errors.length > 0) ? data.errors.join("; ") : ""
-      // The bar owes the same background passes the panel does: without them a
-      // fresh download has no row until the panel is opened once.
+      root.passFails = {}
       root.kickPasses(data)
     } catch (e) {
       root.scanError = "scan produced no JSON"
@@ -130,6 +129,12 @@ BarWidget {
   property var passQueue: []
   property bool passRunning: false
 
+  // A pass that fails on every run must not retry forever, five minutes apart,
+  // for the life of the shell: count its failures, drop it after three, and
+  // let the next clean scan (which re-reports the same work as stale) re-arm
+  // it. Keyed by argv[1], the pass name.
+  property var passFails: ({})
+
   function kickPasses(data) {
     var want = []
     if (data.pendingClassification > 0) want.push("--classify")
@@ -137,7 +142,9 @@ BarWidget {
     if (data.pendingCovers > 0) want.push("--covers")
     if (data.compatStale > 0) want.push("--compat")
     for (var i = 0; i < want.length; i++) {
-      if (root.passQueue.indexOf(want[i]) < 0) root.passQueue.push(want[i])
+      var name = want[i]
+      if ((root.passFails[name] || 0) >= 3) continue
+      if (root.passQueue.indexOf(name) < 0) root.passQueue.push(name)
     }
     root.nextPass()
   }
@@ -151,6 +158,11 @@ BarWidget {
 
   function rescan() {
     if (!root.helper) return
+    // A scan landing while a pass runs would report the same work stale and
+    // refill the queue from a half-finished answer — and the pass's own
+    // onExited already rescans when the queue empties. Skip; the timer firing
+    // mid-pass is the common case, not an error.
+    if (root.passRunning || scanProc.running) return
     scanProc.command = ["python3", root.helper, root.optionsJson()]
     scanProc.running = true
   }
@@ -171,6 +183,11 @@ BarWidget {
     id: passProc
     running: false
     onExited: function(exitCode) {
+      var name = root.passQueue[0] || ""
+      if (exitCode !== 0 && name !== "") {
+        root.passFails[name] = (root.passFails[name] || 0) + 1
+        if (root.passFails[name] >= 3) root.scanError = "background pass " + name + " keeps failing"
+      }
       root.passRunning = false
       root.passQueue.shift()
       if (root.passQueue.length === 0) root.rescan()

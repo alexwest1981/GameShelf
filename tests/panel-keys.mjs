@@ -415,3 +415,90 @@ console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filte
   assert(seen.some((c) => c[0] === "setup" && c[1] === "Exe Game"), "Ctrl+S: " + JSON.stringify(seen));
   assert(seen.filter((c) => c[0] === "rescan").length === 2, "Ctrl+R: " + JSON.stringify(seen));
 }
+
+// 15. Grid jumps: Home/End land on the first/last card, PgUp/PgDn move three
+//     rows — the same jumps the filter field already gives the list view. The
+//     handlers are the shipped Keys.on*Pressed bodies, driven on a stub root
+//     whose moveGrid is the shipped moveGrid.
+{
+  const jump = { gridMode: true, gridGames: Array.from({ length: 20 }, () => ({})),
+                 gridColumns: 4, selectedIndex: 9 };
+  const moveGrid = new Function("root", "gridView", "step", "GridView", bodies.moveGrid);
+  jump.moveGrid = (step) => moveGrid(jump, { positionViewAtIndex: () => {} }, step, { Contain: 0 });
+  const pressKey = (name) => new Function("root", "event", block(name));
+  pressKey("Keys.onHomePressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 0, "Home: " + jump.selectedIndex);
+  jump.selectedIndex = 9;
+  pressKey("Keys.onEndPressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 19, "End: " + jump.selectedIndex);
+  jump.selectedIndex = 9;
+  pressKey("Keys.onPageDownPressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 19, "PgDn clamps at the last card: " + jump.selectedIndex);
+  jump.selectedIndex = 9;
+  pressKey("Keys.onPageUpPressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 0, "PgUp clamps at the first card: " + jump.selectedIndex);
+  // Outside grid mode the handlers leave the caret alone.
+  jump.gridMode = false;
+  jump.selectedIndex = 9;
+  pressKey("Keys.onHomePressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 9, "Home in list mode moved the selection");
+}
+
+// 16. Bar passes: rescan never overlaps a running pass, and a pass that fails
+//     three times is dropped until a clean scan re-arms it. The bodies are the
+//     shipped BarWidget.qml ones, driven on a stub root.
+{
+  const bar = readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8");
+  const grab = (marker) => {
+    const at = bar.indexOf(marker);
+    assert(at >= 0, "bar body missing: " + marker);
+    const open = bar.indexOf("{", at + marker.length - 1);
+    let depth = 0;
+    for (let i = open; i < bar.length; i++) {
+      if (bar[i] === "{") depth++;
+      else if (bar[i] === "}") { depth--; if (depth === 0) return bar.slice(open + 1, i); }
+    }
+    throw new Error("unbalanced: " + marker);
+  };
+  const mkRoot = () => ({
+    helper: "/x/scan-games.py", passRunning: false, passQueue: [], passFails: {},
+    scanError: "",
+    launched: [], nextPass() {}, optionsJson: () => "{}",
+    rescanOrig: null,
+  });
+  const rescanFn = new Function("root", "scanProc", grab("function rescan() {"));
+  const kickFn = new Function("root", "passProc", "data", grab("function kickPasses(data) {"));
+  const nextFn = new Function("root", "passProc", grab("function nextPass() {"));
+
+  // #5: a rescan during a running pass launches nothing.
+  const r1 = mkRoot();
+  const proc1 = { running: false, command: null };
+  r1.passRunning = true;
+  rescanFn(r1, proc1);
+  assert(proc1.command === null && proc1.running === false, "rescan launched over a running pass");
+  r1.passRunning = false;
+  rescanFn(r1, proc1);
+  assert(proc1.running === true, "rescan did not run when idle");
+
+  // #6: three failures drop the pass; a clean scan re-arms it.
+  const r2 = mkRoot();
+  const passProc = { running: false, command: null };
+  r2.nextPass = () => { nextFn(r2, passProc); };
+  kickFn(r2, passProc, { pendingClassification: 1 });
+  assert(r2.passQueue.join(",") === "--classify", "kick queued classify: " + r2.passQueue);
+  r2.passQueue = [r2.passQueue[0]];
+  const exitFn = new Function("root", "exitCode", `
+    var name = root.passQueue[0] || ""
+    if (exitCode !== 0 && name !== "") {
+      root.passFails[name] = (root.passFails[name] || 0) + 1
+      if (root.passFails[name] >= 3) root.scanError = "background pass " + name + " keeps failing"
+    }`);
+  for (let i = 0; i < 3; i++) { r2.passQueue = ["--classify"]; exitFn(r2, 1); }
+  assert(r2.passFails["--classify"] === 3, "failures counted: " + JSON.stringify(r2.passFails));
+  r2.passQueue = [];
+  kickFn(r2, passProc, { pendingClassification: 1 });
+  assert(r2.passQueue.length === 0, "a thrice-failed pass requeued itself");
+  r2.passFails = {};
+  kickFn(r2, passProc, { pendingClassification: 1 });
+  assert(r2.passQueue.join(",") === "--classify", "a clean scan did not re-arm the pass");
+}

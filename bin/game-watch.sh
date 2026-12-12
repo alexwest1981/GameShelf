@@ -99,6 +99,15 @@ selftest() {
     printf 'sh\nbash\n' > "$tmp/pseq.txt.0"
     printf 'sh\nbash\ngame.exe\n' > "$tmp/pseq.txt.1"
     printf 'sh\nbash\n' > "$tmp/pseq.txt.2"
+    # Window gone but the process still up: the poll keeps the clock running on
+    # the process signal alone (the scenario answers one ps list per call, so
+    # the poll's read is call 3 onwards: still game.exe).
+    printf 'sh\nbash\n' > "$tmp/pseq.txt.0"
+    printf 'sh\nbash\ngame.exe\n' > "$tmp/pseq.txt.1"
+    printf 'sh\nbash\ngame.exe\n' > "$tmp/pseq.txt.2"
+    printf 'sh\nbash\ngame.exe\n' > "$tmp/pseq.txt.3"
+    printf 'sh\nbash\ngame.exe\n' > "$tmp/pseq.txt.4"
+    printf 'sh\nbash\n' > "$tmp/pseq.txt.5"
     printf 'steam\nsh\n' > "$tmp/psteam.txt.0"
     printf 'steamwebhelper\nsh\n' > "$tmp/psteam.txt.1"
 
@@ -116,6 +125,9 @@ selftest() {
 
     # A window appeared, was there, then went: quiet, and the launch log has both
     # the start and a played time. The new game.exe process is the signal now.
+    # The poll then sees: call 2 window+process up (up), call 3 window gone but
+    # process up (still up, #4), call 4 both gone (ends). The ps scenario answers
+    # one list per call, matching that order.
     : > "$tmp/notes"
     cp "$tmp/one.json" "$tmp/seq.json.0"
     cp "$tmp/two.json" "$tmp/seq.json.1"
@@ -130,6 +142,11 @@ selftest() {
     [ -n "$entry" ] || { echo "selftest FAILED: the launch was not recorded" >&2; exit 1; }
     echo "$entry" | jq -e '.name == "Some Game" and .at > 0 and .played >= 0' >/dev/null \
         || { echo "selftest FAILED: the log entry is wrong: $entry" >&2; exit 1; }
+    # The window vanished at the first poll; only the process kept the clock
+    # running (#4). before + after + four polls read the ps list, so the count
+    # proves the proc-only polls happened instead of an early break.
+    [ "$(cat "$tmp/pc2")" -ge 6 ] \
+        || { echo "selftest FAILED: the poll stopped at the window (ps calls: $(cat "$tmp/pc2"))" >&2; exit 1; }
 
     # No window list to read (another compositor, or hyprctl failing): say nothing
     # rather than guess at a failure.
@@ -190,11 +207,22 @@ fi
 start=$(date +%s)
 record "$id" "$name" "$start" 0
 # By class, not by the whole line: a game's window keeps its class while its title
-# changes with every level.
+# changes with every level. The process is the other half of "up": a game that
+# loses its window (a console-mode crash handler, a fullscreen quirk) but whose
+# process still lives is still being played, and the old loop stopped its clock
+# the moment the window vanished. Either signal keeping the game up is enough;
+# both gone ends it. `newproc` was the process that appeared at start; it is
+# still the name to look for in the poll.
 classes=$(printf '%s\n' "$added" | cut -d' ' -f1)
 while :; do
     sleep "${GAMESHELF_WATCH_POLL:-30}"
     hyprctl clients -j 2>/dev/null | jq -r '.[].class' 2>/dev/null | sort -u > "$c"
-    printf '%s\n' "$classes" | comm -12 - "$c" | grep -q . || break
+    window_up=$(printf '%s\n' "$classes" | comm -12 - "$c" | grep -q . && echo 1 || echo 0)
+    proc_up=0
+    if [ -n "$newproc" ]; then
+        procs > "$pa"
+        grep -qxF -- "$newproc" "$pa" 2>/dev/null && proc_up=1
+    fi
+    [ "$window_up" = 1 ] || [ "$proc_up" = 1 ] || break
 done
 record "$id" "$name" 0 $(( $(date +%s) - start ))

@@ -235,6 +235,11 @@ remove() {
     # roots: the pattern ends in /*/ so it needs at least one path component
     # after the root — the root itself (Games/, wine/), an outside folder and a
     # sibling prefix (Games2/) are all refused, however they are spelled.
+    #
+    # Refused too: a folder a live task is still writing. The state files say
+    # dest=<folder> while unpacking and pid=<n> while it runs; deleting under
+    # a running unpack loses the game and the state at once. A dead pid frees
+    # the remove again — the state file alone proves nothing.
     if [ -d "$archive" ]; then
         target=$(realpath -- "$archive")/
         wine_root=${GAMESHELF_WINE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gameshelf/wine}
@@ -246,6 +251,17 @@ remove() {
             "$(realpath -- "$GAMES_DIR")"/*/|"$(realpath -- "$wine_root")"/*/) ;;
             *) echo "game-setup.sh remove: refusing to delete a folder outside $GAMES_DIR and $wine_root: $archive" >&2; exit 2 ;;
         esac
+        for st in "$STATE_DIR"/*.state; do
+            [ -e "$st" ] || continue
+            dest=$(sed -n 's/^dest=//p' "$st" | head -1)
+            [ -n "$dest" ] || continue
+            [ "$(realpath -- "$dest" 2>/dev/null)/" = "$target" ] || continue
+            pid=$(sed -n 's/^pid=//p' "$st" | head -1)
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+                echo "game-setup.sh remove: $archive is being unpacked right now (pid $pid) — remove it when the task finishes" >&2
+                exit 2
+            fi
+        done
     fi
     case "${1:-}" in
         --trash)  gio trash -- "$archive" ;;
@@ -332,6 +348,22 @@ PY
         echo "selftest FAILED: deleted a sibling-prefix folder"; exit 1
     fi
     [ -d "$tmp/Games2" ] || { echo "selftest FAILED: the sibling refusal deleted it anyway"; exit 1; }
+
+    # A folder a live task is still writing must not be removed from under it:
+    # the state file names the dest and a pid that is still us (the parent
+    # shell of this test). A dead pid frees the remove again.
+    mkdir -p "$tmp/Games/Busy Game"
+    printf 'state=running\nkind=unpack\ntitle=Busy Game\ndest=%s\npid=%s\n' \
+        "$tmp/Games/Busy Game" "$$" > "$STATE_DIR/busy.state"
+    if ( archive="$tmp/Games/Busy Game"; state_file="$STATE_DIR/busy.state"; remove --delete ) 2>/dev/null; then
+        echo "selftest FAILED: removed a folder being unpacked"; exit 1
+    fi
+    [ -d "$tmp/Games/Busy Game" ] || { echo "selftest FAILED: the busy refusal removed it anyway"; exit 1; }
+    printf 'state=running\nkind=unpack\ntitle=Busy Game\ndest=%s\npid=999999999\n' \
+        "$tmp/Games/Busy Game" > "$STATE_DIR/busy.state"
+    ( archive="$tmp/Games/Busy Game"; state_file="$STATE_DIR/busy.state"; remove --delete ) \
+        || { echo "selftest FAILED: a dead pid still blocks the remove"; exit 1; }
+    [ ! -e "$tmp/Games/Busy Game" ] || { echo "selftest FAILED: --delete left the freed folder"; exit 1; }
 
     # An installer's prefix is ours the same way: a strict child of the wine
     # dir is removable, the wine root itself is not.

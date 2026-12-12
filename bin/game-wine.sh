@@ -79,11 +79,17 @@ if [ "$mode" = selftest ]; then
         *"Proton 9.0"*"Proton 10.0  <- chosen"*"Proton - Experimental"*) ;;
         *) ok="" ;;
     esac
-    pinned=$(HOME="$tmp/home" GAMESHELF_PROTON="Proton 9.0" "$0" --list 2>&1)
+    pinned=$(HOME="$tmp/home" GAMESHELF_PROTON="$common/Proton 9.0" "$0" --list 2>&1) \
+        || { echo "selftest FAILED: a pin on disk must list clean" >&2; ok=""; }
     case "$pinned" in
-        *"Proton 9.0"*) ;;
+        *"$common/Proton 9.0"*"chosen (GAMESHELF_PROTON)"*) ;;
         *) ok="" ;;
     esac
+    # A pin naming a build that is not on disk: warned, and the run fails.
+    if HOME="$tmp/home" GAMESHELF_PROTON="Proton 7.0" "$0" --list >/dev/null 2>"$tmp/pin.err"; then
+        echo "selftest FAILED: a missing pin must not list clean" >&2; ok=""
+    fi
+    grep -q "has no proton binary" "$tmp/pin.err" || ok=""
     if [ -n "$ok" ] && [ -d "$(dirname "$p")" ]; then
         echo "selftest ok: $p | --in $p2 | --setup $setup_out | proton $pick"
     else
@@ -131,18 +137,27 @@ proton_build() {  # the build --proton would run, or nothing
 }
 
 if [ "$mode" = list ]; then
+    # A pin that names a build not on disk is chosen by proton_build() but runs
+    # nothing: --proton launches then fail in silence. Say so, and say it on
+    # stderr with a non-zero exit, so a human checking the pin sees it.
+    missing_pin=
+    if [ -n "${GAMESHELF_PROTON:-}" ] && [ ! -x "${GAMESHELF_PROTON}/proton" ]; then
+        printf 'game-wine.sh --list: GAMESHELF_PROTON=%s has no proton binary there\n' "$GAMESHELF_PROTON" >&2
+        missing_pin=1
+    fi
     chosen=$(proton_build 2>/dev/null || true)
     if [ -n "${GAMESHELF_PROTON:-}" ]; then
         printf '%s\n' "$GAMESHELF_PROTON"
         [ "$chosen" = "$GAMESHELF_PROTON" ] && printf '  <- chosen (GAMESHELF_PROTON)\n'
     fi
     proton_candidates | sort -V | while IFS= read -r c; do
-        if [ "$c" = "$chosen" ]; then
+        if [ "$c" = "$chosen" ] && [ -z "$missing_pin" ]; then
             printf '%s  <- chosen\n' "$c"
         else
             printf '%s\n' "$c"
         fi
     done
+    [ -z "$missing_pin" ] || exit 1
     exit 0
 fi
 
@@ -180,21 +195,6 @@ proton_candidates() {  # every build Proton would consider, one per line
     done
 }
 
-if [ "$mode" = list ]; then
-    chosen=$(proton_build 2>/dev/null || true)
-    if [ -n "${GAMESHELF_PROTON:-}" ]; then
-        printf '%s\n' "$GAMESHELF_PROTON"
-        [ "$chosen" = "$GAMESHELF_PROTON" ] && printf '  <- chosen (GAMESHELF_PROTON)\n'
-    fi
-    proton_candidates | sort -V | while IFS= read -r c; do
-        if [ "$c" = "$chosen" ]; then
-            printf '%s  <- chosen\n' "$c"
-        else
-            printf '%s\n' "$c"
-        fi
-    done
-    exit 0
-fi
 
 if [ "$mode" = prefix ]; then
     printf '%s\n' "$data"

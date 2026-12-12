@@ -1194,6 +1194,21 @@ Item {
           }
           Keys.onReturnPressed: root.launchSelected()
           Keys.onEnterPressed: root.launchSelected()
+          // Grid browsing ends: Home/End are the first and last card, PgUp/PgDn
+          // three rows at a time — the same jumps the list view gives its own
+          // field. Accepted so the field's caret does not also move.
+          Keys.onHomePressed: function(event) {
+            if (root.gridMode) { root.moveGrid(-root.gridGames.length); event.accepted = true }
+          }
+          Keys.onEndPressed: function(event) {
+            if (root.gridMode) { root.moveGrid(root.gridGames.length); event.accepted = true }
+          }
+          Keys.onPageDownPressed: function(event) {
+            if (root.gridMode) { root.moveGrid(3 * root.gridColumns); event.accepted = true }
+          }
+          Keys.onPageUpPressed: function(event) {
+            if (root.gridMode) { root.moveGrid(-3 * root.gridColumns); event.accepted = true }
+          }
           // Escape empties the field first, and only then closes the panel — but
           // while the remove dialog is up the press belongs to that dialog.
           Keys.onEscapePressed: function(event) {

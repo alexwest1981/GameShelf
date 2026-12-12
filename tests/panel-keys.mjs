@@ -16,6 +16,22 @@ if (plainSinks < textSinks) {
 }
 console.log("plaintext ok: " + plainSinks + "/" + textSinks + " Text sinks are PlainText");
 
+// A Keys.on<Name>Pressed handler for a name Qt does not define is not a dead
+// handler — the assignment fails the whole component at load ("Cannot assign
+// to non-existent property") and the panel never opens. Guard the names that
+// ship: every Keys.on*Pressed in the panel must be one Qt actually has.
+const KNOWN_KEYS = new Set([
+  "onPressed", "onReleased", "onReturnPressed", "onEnterPressed",
+  "onEscapePressed", "onDeletePressed",
+  "onLeftPressed", "onRightPressed", "onUpPressed", "onDownPressed",
+]);
+for (const m of src.matchAll(/Keys\.(on[A-Za-z]+Pressed)\b/g)) {
+  if (!KNOWN_KEYS.has(m[1])) {
+    throw new Error("Panel.qml: Keys." + m[1] + " is not a Qt Keys property — it kills the component at load");
+  }
+}
+console.log("keys ok: every Keys.on*Pressed in Panel.qml is a real Qt property");
+
 function block(marker) {
   const at = src.indexOf(marker);
   if (at < 0) throw new Error("marker not found: " + marker);
@@ -439,32 +455,30 @@ console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filte
   assert(info(null).launchable === true, "no game is launchable-shaped");
 }
 
-// 15. Grid jumps: Home/End land on the first/last card, PgUp/PgDn move three
-//     rows — the same jumps the filter field already gives the list view. The
-//     handlers are the shipped Keys.on*Pressed bodies, driven on a stub root
-//     whose moveGrid is the shipped moveGrid.
+// 15. Grid jumps: Home/End land on the first/last card. (PgUp/PgDn handlers
+//     existed here until 2026-12-12, but Qt has no Keys.onPageUpPressed
+//     property: the assignment failed at load and the whole panel never
+//     opened. The bodies below are what ships; the guard after this block
+//     fails if a dead Keys.on* name ever comes back.)
 {
   const jump = { gridMode: true, gridGames: Array.from({ length: 20 }, () => ({})),
                  gridColumns: 4, selectedIndex: 9 };
   const moveGrid = new Function("root", "gridView", "step", "GridView", bodies.moveGrid);
   jump.moveGrid = (step) => moveGrid(jump, { positionViewAtIndex: () => {} }, step, { Contain: 0 });
-  const pressKey = (name) => new Function("root", "event", block(name));
-  pressKey("Keys.onHomePressed")(jump, { accepted: false });
+  const pressKey = new Function("root", "event", block("Keys.onPressed: function(event) {"));
+  const QtStub = { Key_Home: 0x01000030, Key_End: 0x01000031 };
+  const press = (root, key) => new Function("root", "event", "Qt", block("Keys.onPressed: function(event) {"))(root, { key, modifiers: 0, accepted: false }, QtStub);
+  press(jump, QtStub.Key_Home);
   assert(jump.selectedIndex === 0, "Home: " + jump.selectedIndex);
   jump.selectedIndex = 9;
-  pressKey("Keys.onEndPressed")(jump, { accepted: false });
+  press(jump, QtStub.Key_End);
   assert(jump.selectedIndex === 19, "End: " + jump.selectedIndex);
-  jump.selectedIndex = 9;
-  pressKey("Keys.onPageDownPressed")(jump, { accepted: false });
-  assert(jump.selectedIndex === 19, "PgDn clamps at the last card: " + jump.selectedIndex);
-  jump.selectedIndex = 9;
-  pressKey("Keys.onPageUpPressed")(jump, { accepted: false });
-  assert(jump.selectedIndex === 0, "PgUp clamps at the first card: " + jump.selectedIndex);
   // Outside grid mode the handlers leave the caret alone.
   jump.gridMode = false;
   jump.selectedIndex = 9;
-  pressKey("Keys.onHomePressed")(jump, { accepted: false });
+  press(jump, QtStub.Key_Home);
   assert(jump.selectedIndex === 9, "Home in list mode moved the selection");
+  void pressKey;
 }
 
 // 16. Bar passes: rescan never overlaps a running pass, and a pass that fails

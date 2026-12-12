@@ -84,4 +84,15 @@ if HOME="$H7" PATH="$TMP/bin:$PATH" bash "$ROOT/install.sh" --dry-run >"$TMP/dry
 fi
 grep -q "REFUSED" "$TMP/dry7.out" || fail "--dry-run foreign refusal was not said"
 
-echo "selftest ok: foreign refused untouched, ours installs, empty/fresh installs, manifestless refused, --dry-run writes nothing"
+# 6. --check: a matching destination passes, a drifted one is named, exit 1.
+cp "$H2/$DEST_REL/Panel.qml" "$TMP/panel-before"
+HOME="$H2" PATH="$TMP/bin:$PATH" bash "$ROOT/install.sh" --check >/dev/null 2>&1 \
+  || fail "--check refused a matching destination"
+echo "drift" >> "$H2/$DEST_REL/Panel.qml"
+if HOME="$H2" PATH="$TMP/bin:$PATH" bash "$ROOT/install.sh" --check >"$TMP/check.out" 2>&1; then
+  fail "--check accepted a drifted destination"
+fi
+grep -q "differs: Panel.qml" "$TMP/check.out" || fail "--check did not name the drifted file"
+cp "$TMP/panel-before" "$H2/$DEST_REL/Panel.qml"
+
+echo "selftest ok: foreign refused untouched, ours installs, empty/fresh installs, manifestless refused, --dry-run writes nothing, --check names drift"

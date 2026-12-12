@@ -452,7 +452,7 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
 - `winetricks` and `cabextract` — optional, only for `GAMESHELF_VERBS` / `--setup`
   (a .NET or a VC++ runtime in a game's prefix).
 
-## Known limits
+## Behaviour worth knowing
 
 - **Media libraries come from the Steam Linux Runtime.** A game GameShelf starts
   runs Proton directly, without `SteamLinuxRuntime_4`, so Wine's GStreamer plugins

@@ -8,15 +8,46 @@
 #   bash install.sh            # copy files, validate, enable
 #   bash install.sh --no-enable
 #   bash install.sh --dry-run  # say what would happen, touch nothing
+#   bash install.sh --check    # say whether the destination matches the repo now
 set -euo pipefail
 
 PLUGIN_ID=io.github.alexwest1981.gameshelf
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
 DRY_RUN=""
+CHECK=""
 for arg in "$@"; do
     [ "$arg" = "--dry-run" ] && DRY_RUN=1
+    [ "$arg" = "--check" ] && CHECK=1
 done
+
+# --check answers the post-pull question — does the installed copy still match
+# this repo? — without writing: every plugin file compared byte for byte,
+# named when it differs, exit 1 if any does (or the destination is not ours).
+if [ -n "$CHECK" ]; then
+  if [ ! -e "$DEST/manifest.json" ]; then
+    echo "install.sh --check: nothing installed at $DEST" >&2
+    exit 1
+  fi
+  mid=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('id') or '')" "$DEST/manifest.json" 2>/dev/null || true)
+  if [ "$mid" != "$PLUGIN_ID" ]; then
+    echo "install.sh --check: $DEST is not GameShelf (manifest id '${mid:-unreadable}')" >&2
+    exit 1
+  fi
+  drift=0
+  for f in manifest.json BarWidget.qml Panel.qml scan-games.py bin/game-wine.sh bin/game-setup.sh bin/game-watch.sh; do
+    if ! cmp -s "$SRC/$f" "$DEST/$f"; then
+      echo "  differs: $f"
+      drift=1
+    fi
+  done
+  if [ "$drift" = 0 ]; then
+    echo "install.sh --check: destination matches the repo"
+    exit 0
+  fi
+  echo "install.sh --check: destination differs — run install.sh to sync" >&2
+  exit 1
+fi
 
 # Verify the destination belongs to GameShelf before copying anything into it:
 # a folder that exists but is some other plugin's (or a stray tree) is not ours

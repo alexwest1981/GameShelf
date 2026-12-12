@@ -84,6 +84,18 @@ Item {
     return false
   }
 
+  // What a scanner state means for a row, in one place: running disables the
+  // buttons (the helper is working), failed colours the status urgent, gone
+  // disables launch (the binary is not there) and colours it urgent too. A
+  // new state earns its row here or it is half-wired by accident.
+  function stateInfo(game) {
+    var st = game ? String(game.state || "") : ""
+    if (st === "running") return { busy: true, launchable: false, urgent: false }
+    if (st === "failed") return { busy: false, launchable: false, urgent: true }
+    if (st === "gone") return { busy: false, launchable: false, urgent: true }
+    return { busy: false, launchable: true, urgent: false }
+  }
+
   // The folders the scanner walks, as the panel's own list: shown under the
   // game list, added with a folder picker, written back as a bar setting.
   property var foldersList: []
@@ -1565,7 +1577,7 @@ Item {
                   textFormat: Text.PlainText
                   visible: delegateRoot.game && !!delegateRoot.game.status
                   text: delegateRoot.game ? String(delegateRoot.game.status || "") : ""
-                  color: delegateRoot.game && delegateRoot.game.state === "failed"
+                  color: delegateRoot.game && root.stateInfo(delegateRoot.game).urgent
                     ? root.themeUrgent : root.themeDim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1574,7 +1586,7 @@ Item {
 
                 Button {
                   visible: delegateRoot.game && !!delegateRoot.game.action
-                  enabled: delegateRoot.game && delegateRoot.game.state !== "running"
+                  enabled: delegateRoot.game && !root.stateInfo(delegateRoot.game).busy
                   text: delegateRoot.game ? String(delegateRoot.game.action || "") : ""
                   foreground: root.themeFg
                   bordered: true
@@ -1713,12 +1725,13 @@ Item {
                   text: "Launch"
                   enabled: delegateRoot.game && delegateRoot.game.launch
                            && delegateRoot.game.launch.length > 0
-                           && delegateRoot.game.state !== "running"
+                           && root.stateInfo(delegateRoot.game).launchable
                   foreground: root.themeAccent
                   selected: true
                   bordered: true
                   tooltipText: (delegateRoot.game && delegateRoot.game.launch
-                                && delegateRoot.game.launch.length > 0)
+                                && delegateRoot.game.launch.length > 0
+                                && root.stateInfo(delegateRoot.game).launchable)
                     ? "Start " + delegateRoot.game.name
                     : "Unpack or install it first"
                   onClicked: root.launch(delegateRoot.game)

@@ -142,7 +142,7 @@ selftest() {
     cp "$tmp/one.json" "$tmp/seq.json.2"
     XDG_DATA_HOME="$tmp/xdg" SCENARIO="$tmp/seq.json" COUNT="$tmp/c2" \
         PSCN="$tmp/pseq.txt" PCOUNT="$tmp/pc2" NOTES="$tmp/notes" \
-        GAMESHELF_WATCH_POLL=0 PATH="$tmp/bin:$PATH" \
+        GAMESHELF_WATCH_POLL=0 GAMESHELF_WATCH_FAST=0 PATH="$tmp/bin:$PATH" \
         sh "$0" 0 "Some Game" "file:/games/some" \
         || { echo "selftest FAILED: a new window has to pass" >&2; exit 1; }
     [ -s "$tmp/notes" ] && { echo "selftest FAILED: a working game was reported" >&2; exit 1; }
@@ -166,12 +166,31 @@ selftest() {
     cp "$tmp/one.json" "$tmp/seq.json.3"
     XDG_DATA_HOME="$tmp/xdg" SCENARIO="$tmp/seq.json" COUNT="$tmp/c4" \
         PSCN="$tmp/phand.txt" PCOUNT="$tmp/phc" NOTES="$tmp/notes" \
-        GAMESHELF_WATCH_POLL=0 PATH="$tmp/bin:$PATH" \
+        GAMESHELF_WATCH_POLL=0 GAMESHELF_WATCH_FAST=0 PATH="$tmp/bin:$PATH" \
         sh "$0" 0 "Hand Game" "file:/games/hand" \
         || { echo "selftest FAILED: a hand-off start has to pass" >&2; exit 1; }
     [ -s "$tmp/notes" ] && { echo "selftest FAILED: a working hand-off was reported" >&2; exit 1; }
     [ "$(cat "$tmp/phc")" -ge 5 ] \
         || { echo "selftest FAILED: the poll stopped at the hand-off (ps calls: $(cat "$tmp/phc"))" >&2; exit 1; }
+
+    # #10: the first minute polls fast (12 x 5 s), then the configured rate.
+    # The scenario's ps list answers one call per poll, so a watch that runs
+    # 13 polls in its first minute of scenario-time proves the fast phase ran.
+    : > "$tmp/notes"
+    cp "$tmp/one.json" "$tmp/seq.json.0"
+    cp "$tmp/two.json" "$tmp/seq.json.1"
+    for i in 2 3 4 5 6 7 8 9 10 11 12 13; do cp "$tmp/two.json" "$tmp/seq.json.$i"; done
+    for i in 14 15 16 17; do cp "$tmp/one.json" "$tmp/seq.json.$i"; done
+    for i in $(seq 1 14); do printf 'sh\nbash\ngame.exe\n' > "$tmp/pseq.txt.$i"; done
+    printf 'sh\nbash\n' > "$tmp/pseq.txt.15"
+    printf 'sh\nbash\n' > "$tmp/pseq.txt.16"
+    XDG_DATA_HOME="$tmp/xdg" SCENARIO="$tmp/seq.json" COUNT="$tmp/c5" \
+        PSCN="$tmp/pseq.txt" PCOUNT="$tmp/pc5" NOTES="$tmp/notes" \
+        GAMESHELF_WATCH_POLL=0 GAMESHELF_WATCH_FAST=0 PATH="$tmp/bin:$PATH" \
+        timeout 20 sh "$0" 0 "Fast Game" "file:/games/fast" \
+        || { echo "selftest FAILED: a fast-poll watch has to pass" >&2; exit 1; }
+    [ "$(cat "$tmp/pc5")" -ge 14 ] \
+        || { echo "selftest FAILED: the fast phase did not poll (ps calls: $(cat "$tmp/pc5"))" >&2; exit 1; }
 
     # No window list to read (another compositor, or hyprctl failing): say nothing
     # rather than guess at a failure.
@@ -240,8 +259,14 @@ record "$id" "$name" "$start" 0
 # ($pb), not the start-time comm name: a launcher handing off to the real
 # binary changes the name while the game is still running.
 classes=$(printf '%s\n' "$added" | cut -d' ' -f1)
+polled=0
 while :; do
-    sleep "${GAMESHELF_WATCH_POLL:-30}"
+    # Poll fast for the first minute, then at the configured rate: a flat 30 s
+    # rounds a short session badly, while a minute of 5 s polls costs nothing.
+    # GAMESHELF_WATCH_FAST overrides the fast interval (the selftest sets 0 so
+    # the phase is proven without waiting a real minute).
+    if [ "$polled" -lt 12 ]; then sleep "${GAMESHELF_WATCH_FAST:-5}"; else sleep "${GAMESHELF_WATCH_POLL:-30}"; fi
+    polled=$((polled + 1))
     hyprctl clients -j 2>/dev/null | jq -r '.[].class' 2>/dev/null | sort -u > "$c"
     window_up=$(printf '%s\n' "$classes" | comm -12 - "$c" | grep -q . && echo 1 || echo 0)
     # Any process that was not in the baseline ($pb), not only the name seen at

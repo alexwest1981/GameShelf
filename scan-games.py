@@ -221,11 +221,12 @@ def scan_steam(home, hidden):
 def read_vdf(data, pos=0):
     """Parse the binary KeyValues Steam writes for shortcuts.
 
-    ponytail: just the three types Valve emits here (object, string, int32);
-    an unknown type stops the walk instead of guessing at the rest.
-    A truncated file (Steam rewriting it while we read) returns whatever
-    completed before the cut instead of raising: the caller never loses
-    every entry to one bad tail.
+    Valve's types here are object (0x00), string (0x01) and int32 (0x02).
+    Newer builds also emit uint64 (0x07) and float (0x03) in other VDF files;
+    an unknown key is skipped by size instead of ending the walk, so one
+    stray entry cannot drop every shortcut after it. A truncated file (Steam
+    rewriting it while we read) returns whatever completed before the cut
+    instead of raising: the caller never loses every entry to one bad tail.
     """
     out = {}
     try:
@@ -245,6 +246,16 @@ def read_vdf(data, pos=0):
                 pos = end + 1
             elif kind == 0x02:                    # int32
                 value = int.from_bytes(data[pos:pos + 4], "little")
+                pos += 4
+            elif kind in (0x03, 0x07):            # float / uint64: skip 8 bytes
+                if pos + 8 > len(data):
+                    return out, len(data)
+                value = None
+                pos += 8
+            elif kind == 0x05:                    # pointer: skip 4 bytes
+                if pos + 4 > len(data):
+                    return out, len(data)
+                value = None
                 pos += 4
             else:
                 return out, len(data)
@@ -353,7 +364,7 @@ def scan_desktop(opts, hidden):
     dirs = opts.get("desktopDirs") or DESKTOP_DIRS
     if isinstance(dirs, str):
         dirs = dirs.split(",")
-    games, seen = [], set()
+    games, seen, seen_gids = [], set(), set()
     for pattern in dirs:
         for path in sorted(glob.glob(os.path.join(pattern.format(home=home), "*.desktop"))):
             real = os.path.realpath(path)
@@ -381,8 +392,9 @@ def scan_desktop(opts, hidden):
             if "steam://rungameid/" in command.group(1):
                 continue
             gid = f"desktop:{stem}"
-            if gid in hidden:
+            if gid in hidden or gid in seen_gids:
                 continue
+            seen_gids.add(gid)
             # TryExec names a program that must exist for the entry to mean
             # anything; an entry pointing at nothing is not a game we can start.
             tryexec = re.search(r"^TryExec=(.+)$", text, re.M)
@@ -835,18 +847,30 @@ def last_exe_of(argv):
 
 def sizes_pass(opts):
     """Measure what each game folder takes. Out of band: a cold du over a terabyte is
-    minutes of disk, and no row is worth waiting that long for."""
+    minutes of disk, and no row is worth waiting that long for.
+
+    A prefix is measured twice over: the whole folder (`b`, what the row shows)
+    and its `pfx` share (`pb`, what Proton itself takes — the number that
+    answers "what does the game take?" once saves in drive_c are excluded).
+    """
     path = sizes_path(opts)
     cache = sizes_cache(opts)
     for folder in sorted(game_dirs(scan(opts)["games"], opts)):
         stamp = dir_stamp(folder)
         entry = cache.get(folder) or {}
+        pfx = os.path.join(folder, "pfx")
         if stamp is not None and entry.get("m") == stamp and entry.get("b") is not None:
-            continue
+            if not os.path.isdir(pfx) or entry.get("pb") is not None:
+                continue
         out = subprocess.run(["du", "-sb", "--", folder], capture_output=True, text=True)
         if out.returncode != 0:
             continue
-        cache[folder] = {"b": int(out.stdout.split("\t")[0]), "m": stamp, "at": time.time()}
+        entry = {"b": int(out.stdout.split("\t")[0]), "m": stamp, "at": time.time()}
+        if os.path.isdir(pfx):
+            pout = subprocess.run(["du", "-sb", "--", pfx], capture_output=True, text=True)
+            if pout.returncode == 0:
+                entry["pb"] = int(pout.stdout.split("\t")[0])
+        cache[folder] = entry
         # Written as it goes: a pass over a hundred folders must survive an interrupt.
         _write_json(path, cache)
     return len(cache)
@@ -2030,6 +2054,8 @@ def scan(opts):
         if entry.get("b") is None:
             continue
         g["bytes"] = int(entry["b"])
+        if entry.get("pb") is not None:
+            g["prefixBytes"] = int(entry["pb"])
         # A download already prints the size the classifier measured; two numbers for
         # one file is how you stop trusting both.
         # The size is its own column in the panel now, so it is not repeated in the
@@ -2862,6 +2888,15 @@ def selftest():
     assert sized[0].get("folder", "").endswith("/Games/Sized Game"), sized[0].get("folder")
     assert sized and sized[0].get("size"), sized
     assert scan(sized_opts)["sizeStale"] == 0, "measured folders are not stale"
+    # #8: a prefix folder's pfx share is measured beside the whole.
+    pfx_game = f"{tmp}/Games/Sized Game/pfx"
+    os.makedirs(pfx_game, exist_ok=True)
+    with open(f"{pfx_game}/p.dll", "wb") as fh:
+        fh.write(b"x" * 2048)
+    sizes_pass(sized_opts)
+    sized2 = [g for g in scan(sized_opts)["games"] if g["name"] == "Sized Game"]
+    assert sized2 and sized2[0].get("prefixBytes", 0) >= 2048, sized2
+    assert sized2[0]["bytes"] > sized2[0]["prefixBytes"], sized2
 
     # ── #8: a truncated shortcuts.vdf keeps the entries before the cut ──────
     full_blob = bin_vdf([
@@ -2961,6 +2996,50 @@ def selftest():
                  if g["id"] == "desktop:gone-game"]
     assert gone_rows and gone_rows[0].get("state") == "gone", gone_rows
     assert "gone" in (gone_rows[0].get("status") or ""), gone_rows
+
+    # ── #9: Heroic detail names the row's own runner, whatever else is present ──
+    assert ids["heroic:epic1"].get("detail") == "legendary", ids["heroic:epic1"]
+    assert ids["heroic:abc"].get("detail") == "sideload", ids["heroic:abc"]
+
+    # ── #3: the same desktop stem in two dirs is one row ───────────────────
+    dup_dir = f"{tmp}/dupapps"
+    os.makedirs(dup_dir)
+    open(f"{dup_dir}/path-game.desktop", "w").write(
+        "[Desktop Entry]\nType=Application\nName=Path Game Copy\nExec=true\nCategories=Game;\n")
+    dup_scan = scan({**opts, "desktopDirs": [apps, dup_dir]})
+    path_rows = [g for g in dup_scan["games"] if g["id"] == "desktop:path-game"]
+    assert len(path_rows) == 1 and path_rows[0]["name"] == "Path Game", path_rows
+
+    # ── #2 (VDF): a uint64 entry between shortcuts drops none of them ──────
+    blob = bin_vdf([
+        {"name": "First.exe", "exe": tiny, "appid": 111},
+    ])
+    # splice a uint64 key "zz" before the end marker of the shortcuts object:
+    # rebuild manually — object{ shortcuts{ 0{...} 1{...} } } with a 0x07 entry
+    def _vdf_obj(pairs):
+        out = b""
+        for kind, key, val in pairs:
+            out += bytes([kind]) + key.encode() + b"\x00"
+            if kind == 0x00:
+                out += val
+            elif kind == 0x01:
+                out += val.encode() + b"\x00"
+            elif kind == 0x02:
+                out += int(val).to_bytes(4, "little")
+            elif kind == 0x07:
+                out += int(val).to_bytes(8, "little")
+        return out + b"\x08"
+    entry0 = _vdf_obj([(0x01, "AppName", "First.exe"), (0x01, "Exe", tiny), (0x02, "appid", 111)])
+    entry1 = _vdf_obj([(0x01, "AppName", "Second.exe"), (0x01, "Exe", nomap), (0x02, "appid", 222)])
+    blob2 = _vdf_obj([(0x00, "shortcuts", _vdf_obj([
+        (0x00, "0", entry0),
+        (0x07, "zz", 12345678901234),
+        (0x00, "1", entry1),
+    ]))])
+    parsed = read_vdf(blob2)[0].get("shortcuts") or {}
+    assert parsed["0"].get("AppName") == "First.exe", parsed
+    assert parsed["zz"] is None, parsed
+    assert parsed["1"].get("AppName") == "Second.exe", parsed
 
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 

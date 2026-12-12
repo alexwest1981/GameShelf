@@ -394,6 +394,65 @@ marketplace issue #18034 (retargeted there today).
       *Done:* fixture desktop entry whose binary is deleted after scan yields
       a row with a status, not a launch.
 
+## The ten after that (2026-12-12, sixth round)
+
+Same shape, still on `feat/fifth-ten`: `main` at `5ef8d7c` stays frozen for
+marketplace issue #18034.
+
+- [x] **1. The panel greys `gone` rows.**
+      The scanner marks a row whose binary is gone (`state=gone` + status, fifth
+      round #10) but `Panel.qml` never reads it: the row still looks launchable.
+      A `gone` row shows its status and its launch affordance is disabled.
+      *Done:* panel test — a `gone` row's `buttonFor`-equivalent state is
+      disabled and its status text is the scanner's.
+- [x] **2. `read_vdf` skips unknown types instead of stopping.**
+      One uint64/float entry mid-file currently drops every shortcut after it.
+      Skip the value's bytes (uint64/int64/float = 8, pointer = 4 on the types
+      Valve emits) and keep walking.
+      *Done:* fixture with a uint64 entry between two shortcuts yields both.
+- [x] **3. `scan_desktop` dedupes by gid, not only by path.**
+      The same stem in two dirs (user apps + flatpak exports) yields two rows
+      with one `desktop:<stem>` id. First dir wins, like shortcuts.
+      *Done:* fixture with the same stem in two dirs yields one row.
+- [x] **4. `install.sh --check` reports drift without writing.**
+      `--dry-run` says what *would* happen; `--check` compares the destination
+      against the repo files *now* and exits non-zero on any difference —
+      the post-`git pull` question.
+      *Done:* sandboxed HOME — matching destination exits 0, edited file
+      exits 1 naming it, nothing written either way.
+- [x] **5. README Known limits stops describing fixed things as limits.**
+      LaunchOptions, the starter choice, `.exe` under Proton and the archive
+      readers are all handled now; the section still reads as if they were not.
+      Rewrite as behaviour notes, keep the real limits (media libraries, the
+      top-level starter rule, install-is-a-guess).
+      *Done:* no Known-limits bullet names a behaviour the code has.
+- [x] **6. One place says what each `state` means in the panel.**
+      `failed`/`running`/`gone` are read in separate spots; a single mapping
+      (state → button enabled?, colour, label) so the next state cannot be
+      half-wired.
+      *Done:* panel test drives all three states through the mapping.
+- [x] **7. The bar names a pass failure on the first failure.**
+      `passFails` only surfaces in `scanError` at three; one failure followed
+      by a clean scan is invisible. Name it at one, keep dropping at three.
+      *Done:* harness — one failed exit sets the error text.
+- [x] **8. `--sizes` also measures the prefix's `pfx` separately.**
+      An installed row shows one number for the whole prefix including saves
+      under `drive_c`. The row carries `prefixBytes` (the `pfx` share) beside
+      `bytes`, so "what does the game take?" has its own answer.
+      *Done:* fixture prefix with a `pfx` subdir yields both numbers, and a
+      prefix without one yields only `bytes`.
+- [x] **9. Heroic rows name the runner the way Steam names its library.**
+      Steam detail carries the library when there are several; Heroic detail
+      is the bare runner. With more than one Heroic source present, detail
+      becomes `sideload · legendary`-style per row (its own runner, kept).
+      *Done:* fixture with two Heroic sources — detail still names the row's
+      own runner (regression guard for the existing shape).
+- [x] **10. The watch poll runs faster for the first minute.**
+      `GAMESHELF_WATCH_POLL` is a flat 30 s, so a sub-minute session rounds
+      badly. Poll every 5 s for the first minute, then the configured rate.
+      *Done:* self-test scenario proves the early polls happen (call count
+      rises within the first minute) and the later ones still end the watch.
+
 ## Where the line is
 
 - **Not doing:** removing dead shortcuts from `shortcuts.vdf` (Steam's file, needs

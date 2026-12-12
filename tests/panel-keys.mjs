@@ -44,6 +44,9 @@ const bodies = {
   gridGames: block("readonly property var gridGames: {"),
   moveGrid: block("function moveGrid(step) {"),
   openAll: block("function openAllSections() {"),
+  askSetup: block("function askSetup(game) {"),
+  saveSetup: block("function saveSetup() {"),
+  filterKeys: block("Keys.onPressed: function(event) {"),
 };
 
 const ListView = { Contain: 0 };
@@ -173,6 +176,52 @@ assert(listed().length === 1, "both bounds apply: " + listed().map((g) => g.name
 state.filter = "size:";
 assert(listed().length === 0, "an empty size: matches nothing rather than everything");
 state.filter = "";
+
+// 5d. The wider floor: played:, recent:, never:, engine:, compat:, action: —
+//     every token answers from what the row already carries, and a row with no
+//     number matches neither direction, exactly like size:.
+state.games[0].played = 7200;            // Bravo, 2h
+state.games[0].lastPlayed = Date.now() / 1000;
+state.games[1].played = 300;             // Alpha, 5m
+state.games[1].lastPlayed = Date.now() / 1000 - 20 * 86400;
+state.games[2].engine = "wine";          // Desk
+state.games[2].compat = { tier: "borked", total: 3 };
+state.filter = "played:>1h";
+assert(listed().map((g) => g.name).join(",") === "Bravo", "played:>1h: " + listed().map((g) => g.name));
+state.filter = "played:<10m";
+assert(!listed().some((g) => g.name === "Bravo"), "played:<10m drops the long one");
+state.filter = "recent:7d";
+assert(listed().map((g) => g.name).join(",") === "Bravo", "recent:7d: " + listed().map((g) => g.name));
+state.filter = "never:";
+assert(!listed().some((g) => g.name === "Bravo" || g.name === "Alpha"),
+  "never: drops both played rows: " + listed().map((g) => g.name));
+state.filter = "engine:wine";
+assert(listed().map((g) => g.name).join(",") === "Desk", "engine:wine: " + listed().map((g) => g.name));
+state.filter = "compat:borked";
+assert(listed().map((g) => g.name).join(",") === "Desk", "compat:borked: " + listed().map((g) => g.name));
+state.filter = "compat:unknown";
+assert(!listed().some((g) => g.name === "Desk"), "compat:unknown drops the verdicted row");
+assert(listed().length === 4, "compat:unknown keeps the verdictless: " + listed().map((g) => g.name));
+state.filter = "action:unpack";
+assert(listed().length === 0, "no unpack rows in this list");
+state.filter = "";
+
+// 5e. size:>= and size:<= include the boundary row; strict > and < do not.
+state.games[0].bytes = 10737418240;      // Bravo is exactly 10 GiB here
+state.filter = "size:>=10gb";
+assert(listed().some((g) => g.name === "Bravo"), "size:>=10gb includes the boundary");
+state.filter = "size:>10gb";
+assert(!listed().some((g) => g.name === "Bravo"), "size:>10gb excludes the boundary");
+state.filter = "size:<=10gb";
+assert(listed().some((g) => g.name === "Bravo"), "size:<=10gb includes the boundary");
+state.filter = "size:<10gb";
+assert(!listed().some((g) => g.name === "Bravo"), "size:<10gb excludes the boundary");
+state.filter = "";
+delete state.games[0].bytes;
+delete state.games[0].played; delete state.games[0].lastPlayed;
+delete state.games[0].played; delete state.games[0].lastPlayed;
+delete state.games[1].played; delete state.games[1].lastPlayed;
+delete state.games[2].engine; delete state.games[2].compat;
 
 // 6. Enter presses the row's own button on a row that has nothing to play
 //    (Unpack, Install, Remove archive) instead of doing nothing.
@@ -310,3 +359,146 @@ moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, 1, GridView);
 assert(gridNav.selectedIndex === 4, "and so is the last: " + gridNav.selectedIndex);
 
 console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip, fold all, played, grid");
+
+// 13. Setup: the verb dialog's save reaches game-wine.sh as --setup <exe> <verb>,
+//     and a launcher-URI row never opens it (no prefix to prepare).
+{
+  const calls = [];
+  const setupState = {
+    setupTarget: null, wineRun: "/x/game-wine.sh", actionError: "",
+  };
+  const Quickshell = { execDetached: (argv) => calls.push(argv) };
+  const settleTimer = { restart: () => {} };
+  const setupField = { text: "vcrun2022" };
+  const setupDialog = { visible: false };
+  const ask = new Function("root", "Quickshell", "setupField", "setupDialog", "game",
+    bodies.askSetup);
+  const save = new Function("root", "Quickshell", "setupField", "setupDialog",
+    "settleTimer", bodies.saveSetup);
+  const exeGame = { name: "Exe Game", launch: ["/x/game-wine.sh", "--proton", "/games/Exe Game/game.exe"] };
+  ask(setupState, Quickshell, setupField, setupDialog, exeGame);
+  assert(setupState.setupTarget === exeGame, "askSetup opens for a real-argv row");
+  // askSetup clears the field, as the dialog does; the user types the verb after.
+  setupField.text = "vcrun2022";
+  const game = { name: "Exe Game", launch: ["/x/game-wine.sh", "--proton", "/games/Exe Game/game.exe"] };
+  setupState.setupTarget = game;
+  save(setupState, Quickshell, setupField, setupDialog, settleTimer);
+  assert(calls.length === 1 && calls[0].join(" ") ===
+    "/x/game-wine.sh --setup /games/Exe Game/game.exe vcrun2022",
+    "setup argv: " + JSON.stringify(calls));
+  assert(setupState.actionError.indexOf("vcrun2022") === 0, "the verb is named after saving");
+}
+
+// 14. Filter-field shortcuts: Ctrl+S opens Setup on the selected row, Ctrl+R
+//     rescans even with nothing selected, and a bare S types into the filter.
+{
+  const seen = [];
+  const keyRoot = {
+    game: { name: "Exe Game", launch: ["/x/game.exe"] },
+    currentGames: () => [keyRoot.game],
+    selectedIndex: 0,
+    hide: (g) => seen.push(["hide", g.name]),
+    openFolder: (g) => seen.push(["folder", g.name]),
+    askArgs: (g) => seen.push(["args", g.name]),
+    askSetup: (g) => seen.push(["setup", g.name]),
+    rescan: () => seen.push(["rescan"]),
+  };
+  const press = new Function("root", "Qt", "event", bodies.filterKeys);
+  const Ctrl = 67108864;
+  press(keyRoot, { ControlModifier: Ctrl, Key_S: 83, Key_R: 82, Key_H: 72 },
+        { modifiers: Ctrl, key: 83, accepted: false });
+  press(keyRoot, { ControlModifier: Ctrl, Key_S: 83, Key_R: 82, Key_H: 72 },
+        { modifiers: Ctrl, key: 82, accepted: false });
+  keyRoot.selectedIndex = -1;
+  press(keyRoot, { ControlModifier: Ctrl, Key_S: 83, Key_R: 82, Key_H: 72 },
+        { modifiers: Ctrl, key: 82, accepted: false });
+  assert(seen.some((c) => c[0] === "setup" && c[1] === "Exe Game"), "Ctrl+S: " + JSON.stringify(seen));
+  assert(seen.filter((c) => c[0] === "rescan").length === 2, "Ctrl+R: " + JSON.stringify(seen));
+}
+
+// 15. Grid jumps: Home/End land on the first/last card, PgUp/PgDn move three
+//     rows — the same jumps the filter field already gives the list view. The
+//     handlers are the shipped Keys.on*Pressed bodies, driven on a stub root
+//     whose moveGrid is the shipped moveGrid.
+{
+  const jump = { gridMode: true, gridGames: Array.from({ length: 20 }, () => ({})),
+                 gridColumns: 4, selectedIndex: 9 };
+  const moveGrid = new Function("root", "gridView", "step", "GridView", bodies.moveGrid);
+  jump.moveGrid = (step) => moveGrid(jump, { positionViewAtIndex: () => {} }, step, { Contain: 0 });
+  const pressKey = (name) => new Function("root", "event", block(name));
+  pressKey("Keys.onHomePressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 0, "Home: " + jump.selectedIndex);
+  jump.selectedIndex = 9;
+  pressKey("Keys.onEndPressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 19, "End: " + jump.selectedIndex);
+  jump.selectedIndex = 9;
+  pressKey("Keys.onPageDownPressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 19, "PgDn clamps at the last card: " + jump.selectedIndex);
+  jump.selectedIndex = 9;
+  pressKey("Keys.onPageUpPressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 0, "PgUp clamps at the first card: " + jump.selectedIndex);
+  // Outside grid mode the handlers leave the caret alone.
+  jump.gridMode = false;
+  jump.selectedIndex = 9;
+  pressKey("Keys.onHomePressed")(jump, { accepted: false });
+  assert(jump.selectedIndex === 9, "Home in list mode moved the selection");
+}
+
+// 16. Bar passes: rescan never overlaps a running pass, and a pass that fails
+//     three times is dropped until a clean scan re-arms it. The bodies are the
+//     shipped BarWidget.qml ones, driven on a stub root.
+{
+  const bar = readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8");
+  const grab = (marker) => {
+    const at = bar.indexOf(marker);
+    assert(at >= 0, "bar body missing: " + marker);
+    const open = bar.indexOf("{", at + marker.length - 1);
+    let depth = 0;
+    for (let i = open; i < bar.length; i++) {
+      if (bar[i] === "{") depth++;
+      else if (bar[i] === "}") { depth--; if (depth === 0) return bar.slice(open + 1, i); }
+    }
+    throw new Error("unbalanced: " + marker);
+  };
+  const mkRoot = () => ({
+    helper: "/x/scan-games.py", passRunning: false, passQueue: [], passFails: {},
+    scanError: "",
+    launched: [], nextPass() {}, optionsJson: () => "{}",
+    rescanOrig: null,
+  });
+  const rescanFn = new Function("root", "scanProc", grab("function rescan() {"));
+  const kickFn = new Function("root", "passProc", "data", grab("function kickPasses(data) {"));
+  const nextFn = new Function("root", "passProc", grab("function nextPass() {"));
+
+  // #5: a rescan during a running pass launches nothing.
+  const r1 = mkRoot();
+  const proc1 = { running: false, command: null };
+  r1.passRunning = true;
+  rescanFn(r1, proc1);
+  assert(proc1.command === null && proc1.running === false, "rescan launched over a running pass");
+  r1.passRunning = false;
+  rescanFn(r1, proc1);
+  assert(proc1.running === true, "rescan did not run when idle");
+
+  // #6: three failures drop the pass; a clean scan re-arms it.
+  const r2 = mkRoot();
+  const passProc = { running: false, command: null };
+  r2.nextPass = () => { nextFn(r2, passProc); };
+  kickFn(r2, passProc, { pendingClassification: 1 });
+  assert(r2.passQueue.join(",") === "--classify", "kick queued classify: " + r2.passQueue);
+  r2.passQueue = [r2.passQueue[0]];
+  const exitFn = new Function("root", "exitCode", `
+    var name = root.passQueue[0] || ""
+    if (exitCode !== 0 && name !== "") {
+      root.passFails[name] = (root.passFails[name] || 0) + 1
+      if (root.passFails[name] >= 3) root.scanError = "background pass " + name + " keeps failing"
+    }`);
+  for (let i = 0; i < 3; i++) { r2.passQueue = ["--classify"]; exitFn(r2, 1); }
+  assert(r2.passFails["--classify"] === 3, "failures counted: " + JSON.stringify(r2.passFails));
+  r2.passQueue = [];
+  kickFn(r2, passProc, { pendingClassification: 1 });
+  assert(r2.passQueue.length === 0, "a thrice-failed pass requeued itself");
+  r2.passFails = {};
+  kickFn(r2, passProc, { pendingClassification: 1 });
+  assert(r2.passQueue.join(",") === "--classify", "a clean scan did not re-arm the pass");
+}

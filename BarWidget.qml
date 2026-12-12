@@ -64,9 +64,19 @@ BarWidget {
       if (!games[k].dupeOf) played += Number(games[k].played || 0)
     }
     var spent = playedText(played)
+    // A task in flight is the one thing a glance at the bar is for: name it
+    // and how long it has been running, in the row's own words.
+    var running = ""
+    for (var r = 0; r < games.length; r++) {
+      if (games[r].state === "running" && !games[r].dupeOf) {
+        running = " · " + String(games[r].status || "working")
+        break
+      }
+    }
     return "GameShelf — " + gameCount + " game" + (gameCount === 1 ? "" : "s")
       + " (" + parts.join(" · ") + ")"
       + (spent !== "" ? " · " + spent + " played" : "")
+      + running
   }
 
   // Settings arrive as strings; the helper wants a JSON object. Built at scan
@@ -106,13 +116,53 @@ BarWidget {
       var data = JSON.parse(String(text).trim())
       root.games = data.games || []
       root.scanError = (data.errors && data.errors.length > 0) ? data.errors.join("; ") : ""
+      root.passFails = {}
+      root.kickPasses(data)
     } catch (e) {
       root.scanError = "scan produced no JSON"
     }
   }
 
+  // One pass at a time, in the order they matter: classify changes the count,
+  // sizes and covers only dress rows. The scanner's own flock keeps a pass
+  // the panel started from running twice.
+  property var passQueue: []
+  property bool passRunning: false
+
+  // A pass that fails on every run must not retry forever, five minutes apart,
+  // for the life of the shell: count its failures, drop it after three, and
+  // let the next clean scan (which re-reports the same work as stale) re-arm
+  // it. Keyed by argv[1], the pass name.
+  property var passFails: ({})
+
+  function kickPasses(data) {
+    var want = []
+    if (data.pendingClassification > 0) want.push("--classify")
+    if (data.sizeStale > 0) want.push("--sizes")
+    if (data.pendingCovers > 0) want.push("--covers")
+    if (data.compatStale > 0) want.push("--compat")
+    for (var i = 0; i < want.length; i++) {
+      var name = want[i]
+      if ((root.passFails[name] || 0) >= 3) continue
+      if (root.passQueue.indexOf(name) < 0) root.passQueue.push(name)
+    }
+    root.nextPass()
+  }
+
+  function nextPass() {
+    if (root.passRunning || root.passQueue.length === 0) return
+    root.passRunning = true
+    passProc.command = ["python3", root.helper, root.passQueue[0], root.optionsJson()]
+    passProc.running = true
+  }
+
   function rescan() {
     if (!root.helper) return
+    // A scan landing while a pass runs would report the same work stale and
+    // refill the queue from a half-finished answer — and the pass's own
+    // onExited already rescans when the queue empties. Skip; the timer firing
+    // mid-pass is the common case, not an error.
+    if (root.passRunning || scanProc.running) return
     scanProc.command = ["python3", root.helper, root.optionsJson()]
     scanProc.running = true
   }
@@ -129,8 +179,34 @@ BarWidget {
     }
   }
 
+  Process {
+    id: passProc
+    running: false
+    onExited: function(exitCode) {
+      var name = root.passQueue[0] || ""
+      if (exitCode !== 0 && name !== "") {
+        root.passFails[name] = (root.passFails[name] || 0) + 1
+        if (root.passFails[name] >= 3) root.scanError = "background pass " + name + " keeps failing"
+      }
+      root.passRunning = false
+      root.passQueue.shift()
+      if (root.passQueue.length === 0) root.rescan()
+      else root.nextPass()
+    }
+  }
+
   Component.onCompleted: rescan()
   onSettingsChanged: rescan()
+
+  // A game installed while the shell runs (Steam, a manual unpack) otherwise
+  // appears only after a shell restart. Five minutes is slow enough to cost
+  // nothing and fast enough to be right by the next glance.
+  Timer {
+    interval: 300000
+    running: true
+    repeat: true
+    onTriggered: root.rescan()
+  }
 
   WidgetButton {
     id: button

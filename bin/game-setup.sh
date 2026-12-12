@@ -42,7 +42,28 @@ write_state() {  # write_state <state> <kind> <title> [extra key=value...]
     mv "$state_file.tmp" "$state_file"
 }
 
+archive_names() {  # archive_names <archive>: entry names, one per line
+    case "$1" in
+        *.rar) unrar lb "$1" 2>/dev/null ;;
+        *)     7z l -ba "$1" 2>/dev/null | awk 'NF == 6 { print $6 }' ;;
+    esac
+}
+
+# A name that would land outside the staging folder: absolute, or a ".."
+# component anywhere in it. 7z/unrar already refuse most of these; refusing
+# them here keeps the answer the same in the state file either way.
+unsafe_names() {  # unsafe_names <archive>: the offending entries, if any
+    archive_names "$1" | awk '
+        /^\/|^[A-Za-z]:[\\/]/ { print; next }
+        { n = split($0, p, "/"); for (i = 1; i <= n; i++) if (p[i] == "..") { print; break } }
+    '
+}
+
 unpack_into() {  # unpack_into <archive> <dir>
+    if [ -n "$(unsafe_names "$1")" ]; then
+        echo "archive contains entries outside its folder" >&2
+        return 1
+    fi
     case "$1" in
         *.rar) unrar x -o+ -idq "$1" "$2/" ;;   # 7z cannot read RAR5, unrar can
         *)     7z x -y -o"$2" "$1" >/dev/null ;;
@@ -207,17 +228,40 @@ log_hint() {
 }
 
 remove() {
-    # A game folder is only ours to delete because we made it: anything else outside
-    # GAMES_DIR is refused, and --delete on a directory is rm -r, the most
-    # destructive line in this repo. The target must be a strict descendant of
-    # GAMES_DIR: the pattern ends in /*/ so it needs at least one path component
-    # after GAMES_DIR — the directory itself (Games/), an outside folder and a
+    # A folder is only ours to delete because we made it: an unpacked game under
+    # GAMES_DIR, or an installer's prefix under the wine dir. Anything else is
+    # refused, and --delete on a directory is rm -r, the most destructive line
+    # in this repo. The target must be a strict descendant of one of the two
+    # roots: the pattern ends in /*/ so it needs at least one path component
+    # after the root — the root itself (Games/, wine/), an outside folder and a
     # sibling prefix (Games2/) are all refused, however they are spelled.
+    #
+    # Refused too: a folder a live task is still writing. The state files say
+    # dest=<folder> while unpacking and pid=<n> while it runs; deleting under
+    # a running unpack loses the game and the state at once. A dead pid frees
+    # the remove again — the state file alone proves nothing.
     if [ -d "$archive" ]; then
-        case "$(realpath -- "$archive")/" in
-            "$(realpath -- "$GAMES_DIR")"/*/) ;;
-            *) echo "game-setup.sh remove: refusing to delete a folder outside $GAMES_DIR: $archive" >&2; exit 2 ;;
+        target=$(realpath -- "$archive")/
+        wine_root=${GAMESHELF_WINE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gameshelf/wine}
+        # realpath of a root that does not exist yet prints nothing, and an
+        # empty prefix turns the pattern into /*/ — which matches everything.
+        # Both roots are made first, so the guard can never go that soft.
+        mkdir -p "$GAMES_DIR" "$wine_root"
+        case "$target" in
+            "$(realpath -- "$GAMES_DIR")"/*/|"$(realpath -- "$wine_root")"/*/) ;;
+            *) echo "game-setup.sh remove: refusing to delete a folder outside $GAMES_DIR and $wine_root: $archive" >&2; exit 2 ;;
         esac
+        for st in "$STATE_DIR"/*.state; do
+            [ -e "$st" ] || continue
+            dest=$(sed -n 's/^dest=//p' "$st" | head -1)
+            [ -n "$dest" ] || continue
+            [ "$(realpath -- "$dest" 2>/dev/null)/" = "$target" ] || continue
+            pid=$(sed -n 's/^pid=//p' "$st" | head -1)
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+                echo "game-setup.sh remove: $archive is being unpacked right now (pid $pid) — remove it when the task finishes" >&2
+                exit 2
+            fi
+        done
     fi
     case "${1:-}" in
         --trash)  gio trash -- "$archive" ;;
@@ -304,6 +348,50 @@ PY
         echo "selftest FAILED: deleted a sibling-prefix folder"; exit 1
     fi
     [ -d "$tmp/Games2" ] || { echo "selftest FAILED: the sibling refusal deleted it anyway"; exit 1; }
+
+    # A folder a live task is still writing must not be removed from under it:
+    # the state file names the dest and a pid that is still us (the parent
+    # shell of this test). A dead pid frees the remove again.
+    mkdir -p "$tmp/Games/Busy Game"
+    printf 'state=running\nkind=unpack\ntitle=Busy Game\ndest=%s\npid=%s\n' \
+        "$tmp/Games/Busy Game" "$$" > "$STATE_DIR/busy.state"
+    if ( archive="$tmp/Games/Busy Game"; state_file="$STATE_DIR/busy.state"; remove --delete ) 2>/dev/null; then
+        echo "selftest FAILED: removed a folder being unpacked"; exit 1
+    fi
+    [ -d "$tmp/Games/Busy Game" ] || { echo "selftest FAILED: the busy refusal removed it anyway"; exit 1; }
+    printf 'state=running\nkind=unpack\ntitle=Busy Game\ndest=%s\npid=999999999\n' \
+        "$tmp/Games/Busy Game" > "$STATE_DIR/busy.state"
+    ( archive="$tmp/Games/Busy Game"; state_file="$STATE_DIR/busy.state"; remove --delete ) \
+        || { echo "selftest FAILED: a dead pid still blocks the remove"; exit 1; }
+    [ ! -e "$tmp/Games/Busy Game" ] || { echo "selftest FAILED: --delete left the freed folder"; exit 1; }
+
+    # An installer's prefix is ours the same way: a strict child of the wine
+    # dir is removable, the wine root itself is not.
+    WINE_ROOT="$tmp/wine"
+    mkdir -p "$WINE_ROOT/GameX-ab12/pfx"
+    ( export GAMESHELF_WINE_DIR="$WINE_ROOT"; archive="$WINE_ROOT/GameX-ab12"; state_file="$STATE_DIR/none.state"; remove --delete ) \
+        || { echo "selftest FAILED: a prefix child was refused"; exit 1; }
+    [ ! -e "$WINE_ROOT/GameX-ab12" ] || { echo "selftest FAILED: prefix child survived --delete"; exit 1; }
+    if ( export GAMESHELF_WINE_DIR="$WINE_ROOT"; archive="$WINE_ROOT"; remove --delete ) 2>/dev/null; then
+        echo "selftest FAILED: deleted the wine root"; exit 1
+    fi
+    [ -d "$WINE_ROOT" ] || { echo "selftest FAILED: the wine-root refusal deleted it anyway"; exit 1; }
+
+    # An archive whose entries point outside its folder is refused before
+    # anything is written: no staging leftovers, the state says failed.
+    python3 - "$tmp/Evil.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("../evil.txt", "x")
+    z.writestr("Good/game/Good.exe", "MZ")
+PY
+    before_evil=$(find "$tmp/Games" -name 'evil.txt' | wc -l)
+    if unpack_into "$tmp/Evil.zip" "$tmp/evil-stage" 2>/dev/null; then
+        echo "selftest FAILED: a traversal archive extracted"; exit 1
+    fi
+    after_evil=$(find "$tmp/Games" -name 'evil.txt' | wc -l)
+    [ "$before_evil" = "$after_evil" ] || { echo "selftest FAILED: ../evil.txt escaped the staging folder"; exit 1; }
+    [ ! -e "$tmp/evil-stage/Good" ] || { echo "selftest FAILED: a refused archive still unpacks its good entries"; exit 1; }
 
     # Candidate search: only the game, not the uninstaller or Windows' own exes —
     # and not the plumbing Proton puts in every prefix (measured: a fresh prefix

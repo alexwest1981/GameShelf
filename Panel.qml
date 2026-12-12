@@ -68,6 +68,11 @@ Item {
   property int gridColumns: 1
   // The row whose launch arguments are being edited, and the field's text.
   property var argsTarget: null
+
+  // Winetricks verbs for one row: the runtime a game wants and the panel
+  // cannot guess (vcrun2022, d3dcompiler_47, xact). --setup runs detached;
+  // the helper is game-wine.sh, not scan-games.py.
+  property var setupTarget: null
   property string argsText: ""
   // The row whose Remove archive was pressed, waiting for trash-or-delete.
   property var removeTarget: null
@@ -88,6 +93,7 @@ Item {
   // Says so when a launched game never opens a window: the panel closes either way,
   // so without this "nothing happened" is silent.
   readonly property string watcher: Qt.resolvedUrl("bin/game-watch.sh").toString().replace("file://", "")
+  readonly property string wineRun: Qt.resolvedUrl("bin/game-wine.sh").toString().replace("file://", "")
 
   readonly property color themeBg: Commons.Color.background
   readonly property color themeFg: Commons.Color.foreground
@@ -139,14 +145,17 @@ Item {
         var tok = use[i]
         if (tok.indexOf("src:") === 0) { if (String(g.source) !== tok.slice(4)) return false }
         else if (tok.indexOf("size:") === 0) {
-          // size:>5gb, size:<500mb: a question about the disk, answered by the
-          // number the row already carries.
-          var m = /^size:([<>])([0-9.]+)([gmk]?)b?$/.exec(tok)
+          // size:>5gb, size:<500mb, size:>=10gb: a question about the disk,
+          // answered by the number the row already carries.
+          var m = /^size:(>=|<=|>|<)([0-9.]+)([gmk]?)b?$/.exec(tok)
           if (!m) return false
           var want = parseFloat(m[2]) * (({ g: 1073741824, m: 1048576, k: 1024 })[m[3]] || 1)
           var have = Number(g.bytes || 0)
           if (!have) return false        // a row with no number is not smaller than anything
-          if (m[1] === ">" ? !(have > want) : !(have < want)) return false
+          if (m[1] === ">" ? !(have > want)
+            : m[1] === "<" ? !(have < want)
+            : m[1] === ">=" ? !(have >= want)
+            : !(have <= want)) return false
         }
         else if (tok.indexOf("played:") === 0) {
           var pm = /^played:([<>])([0-9.]+)([smhd])?$/.exec(tok)
@@ -437,6 +446,31 @@ Item {
     argsProc.command = ["python3", root.helper, "--args",
                         JSON.stringify({ id: game.id, args: argsField.text })]
     argsProc.running = true
+  }
+
+  // Install a runtime into one game's prefix by hand: the verb the log
+  // could not name. Only rows the scanner built with a real executable
+  // qualify (a launcher URI has no prefix to prepare).
+  function askSetup(game) {
+    if (!game || !game.launch || game.launch.length === 0) return
+    if (game.launch.length >= 2
+        && (game.launch[0] === "xdg-open" || game.launch[0] === "gio")) return
+    root.setupTarget = game
+    setupField.text = ""
+    setupDialog.visible = true
+  }
+
+  function saveSetup() {
+    var game = root.setupTarget
+    setupDialog.visible = false
+    root.setupTarget = null
+    if (!game) return
+    var verb = String(setupField.text || "").trim()
+    if (verb === "") return
+    var exe = game.launch[game.launch.length - 1]
+    Quickshell.execDetached([root.wineRun, "--setup", exe, verb])
+    root.actionError = verb + " installing into " + String(game.name || "")
+    settleTimer.restart()
   }
 
   // Opening the folder a game lives in: saves, mods and logs are in there, and the
@@ -1625,6 +1659,21 @@ Item {
                   onClicked: root.askArgs(delegateRoot.game)
                 }
 
+                // A runtime the game wants and the log could not name: one
+                // winetricks verb into this game's prefix, by hand.
+                Button {
+                  visible: !!delegateRoot.game && !!delegateRoot.game.launch
+                           && String(delegateRoot.game.launch[0] || "").charAt(0) === "/"
+                           && delegateRoot.game.engine !== undefined
+                  enabled: rowHover.hovered
+                  opacity: rowHover.hovered ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: 120 } }
+                  text: "Setup"
+                  foreground: root.themeDim
+                  tooltipText: "Install a runtime (a winetricks verb) into this game's prefix"
+                  onClicked: root.askSetup(delegateRoot.game)
+                }
+
                 // Which engine starts this .exe: Wine, Proton, or Steam's own
                 // choice for a shortcut. One per game — a title that only works
                 // one way is a per-game thing.
@@ -1953,6 +2002,82 @@ Item {
                 text: "Save"
                 foreground: Commons.Color.accent
                 onClicked: root.saveArgs()
+              }
+            }
+          }
+        }
+      }
+
+      // One winetricks verb into one game's prefix: the runtime the log could
+      // not name. Same overlay shape as the args dialog.
+      Rectangle {
+        id: setupDialog
+        visible: false
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.45)
+        focus: visible
+        onVisibleChanged: if (visible) setupField.forceActiveFocus()
+
+        Rectangle {
+          anchors.centerIn: parent
+          width: Math.min(parent.width - Style.space(40), 440)
+          height: setupColumn.implicitHeight + Style.space(28)
+          radius: Style.cornerRadius
+          color: root.themeBg
+          border.color: root.lineColor
+          border.width: 1
+
+          ColumnLayout {
+            id: setupColumn
+            anchors.fill: parent
+            anchors.margins: Style.space(16)
+            spacing: Style.space(10)
+
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: (root.setupTarget ? root.setupTarget.name : "") + " — install a runtime"
+              color: root.themeFg
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              font.bold: true
+              elide: Text.ElideRight
+            }
+            TextField {
+              id: setupField
+              Layout.fillWidth: true
+              placeholderText: "vcrun2022"
+              color: root.themeFg
+              Keys.onReturnPressed: root.saveSetup()
+              Keys.onEnterPressed: root.saveSetup()
+              Keys.onEscapePressed: function(event) {
+                setupDialog.visible = false
+                root.setupTarget = null
+                event.accepted = true
+              }
+            }
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: "A winetricks verb (dotnet48, vcrun2022, d3dcompiler_47, xact). It runs in the background in this game's prefix."
+              color: root.themeDim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+              Item { Layout.fillWidth: true }
+              Button {
+                text: "Cancel"
+                foreground: root.themeFg
+                onClicked: { setupDialog.visible = false; root.setupTarget = null }
+              }
+              Button {
+                text: "Install"
+                foreground: Commons.Color.accent
+                onClicked: root.saveSetup()
               }
             }
           }

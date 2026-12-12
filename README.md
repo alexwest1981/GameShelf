@@ -462,12 +462,12 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
   through Wine's media stack may have no video. Launching it from Steam is the
   workaround; running Proton through the runtime's `_v2-entry-point` is the fix
   if it ever bites.
-- **A Steam shortcut's `LaunchOptions` are not passed on.** Starting the
-  shortcut's own executable works, but a flag the shortcut carries (`-windowed`,
-  `-dx11`) is only used when Steam itself launches it.
-- **One row per folder.** A repack shipping both `start.n.sh` and `start.e-w.sh`
-  shows once, native preferred. A per-folder override is the fix if that ever
-  guesses wrong.
+- **A Steam shortcut's `LaunchOptions` are passed on.** The words ride behind
+  the executable in argv (never in front: `game-wine.sh` reads a leading `-` as
+  its own flag); broken quotes drop the options, not the row.
+- **One row per folder, with a choice.** A repack shipping both `start.n.sh`
+  and `start.e-w.sh` shows once, native preferred; the row's **Starter** button
+  cycles to the other one and the pick sticks (`starters.json`).
 - **A starter directly in the folder you scan is not a row.** That folder is a
   container — otherwise it would itself be a game called `Downloads` — so a lone
   `.AppImage` or `.exe` dropped straight into `~/Downloads` is found once it sits
@@ -480,18 +480,20 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
   brought up the 3D device (`Direct3D 11.0 [level 11.1]`) and drew the menu, while
   the world stayed black behind the HUD — the same `.exe` under Proton renders the
   full scrapyard. The prefix is per game and nobody tunes it for you: a title with
-  its own `winetricks` recipe is a `bin/game-wine.sh --setup` away, and the engine
-  button still walks one row back to Wine on purpose.
+  its own `winetricks` recipe is a `bin/game-wine.sh --setup` away — or the row's
+  **Setup** button — and the engine button still walks one row back to Wine on
+  purpose.
 - **Installers are a one-shot guess.** The installer runs once, through Proton, and
   then up to three executables it left in the prefix are offered (biggest first,
   minus uninstallers, redistributables and crash handlers). One that wants a
   runtime, a reboot or another launcher can end with nothing found: the row shows
   the last line the installer wrote, and it says why. `GAMESHELF_VERBS=dotnet48`
   (see above) prepares the prefix against that; `bin/game-wine.sh --in <prefix>`
-  starts whatever it did leave.
+  starts whatever it did leave. The prefix itself is measured like a game folder
+  and removable from the row (**Remove prefix**, saves in `drive_c` go with it).
 - **An archive needs a starter inside** to be offered: an `.exe`, an `.AppImage`, a
-  `.pck`, a `.pak`. A native Linux game zipped around a bare `.x86_64` binary is not
-  offered — unpack that one by hand; the folder row finds it.
+  `.pck`, a `.pak`, a bare `.x86_64`/`.linux` binary. A `.so`-only pack is not
+  offered.
 - **An install counts by what it left, not by its exit code.** A repack's
   `Setup.exe` often ends non-zero after a successful extract (its last page
   starts the game, and that child dies), so the game in the prefix decides.
@@ -499,9 +501,10 @@ node tests/panel-keys.mjs          # the panel's arrow keys/Enter/filter tokens/
   installer and adopts it. A helper that dies mid-run is offered as a retry
   after two hours instead of sitting on `Installing…`.
 - **One row per download.** Two repacks of the same game (a FitGirl and a KaOs) are
-  two rows. Hide one.
-- **The background classify pass runs from the panel.** The bar icon's count can be
-  one download short until the panel has been opened once.
+  two rows. Hide one — **Hidden (n)** in the panel brings it back.
+- **The background passes run from the bar too.** `--classify`, `--sizes`,
+  `--covers` and `--compat` start from the bar widget as well as the panel, one
+  at a time (`flock` in the scanner), so the count is right with the panel closed.
 - **Epic and GOG libraries are read defensively** — neither was installed when
   this was written, so those branches are unverified until they hold a game.
 - **A shortcut without an appid is skipped.** Steam writes one for every entry it

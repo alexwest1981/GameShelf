@@ -116,6 +116,87 @@ issue #18034 until that verification closes.
       *Done:* a zip with a `../evil` entry leaves nothing outside the staging
       folder; a normal repack still unpacks.
 
+## The ten after that (2026-12-12, second round)
+
+Same shape. Everything below lands on `feat/ten-improvements`; `main` at
+`8adcd7e` stays frozen for marketplace issue #18034.
+
+- [x] **1. Steam target path and install size from the manifest.**
+      `scan_steam()` reads only `appid`/`name` from the `.acf`: the row has no
+      folder to open, no size to show, and a second library's manifest silently
+      shadows... actually `seen` dedupes by manifest path, so a game in two
+      libraries shows twice. Read `"installdir"` and `"SizeOnDisk"`, keep one
+      row per appid (first library wins), and put the folder on the row so
+      **Folder**, `size:` and sizes all work for Steam rows.
+      *Done:* fixture with two manifests for one appid in two libraries yields
+      one row carrying `folder`, `bytes` and its `size` text.
+- [x] **2. Per-row winetricks verbs.** `.NET` has a button; `vcrun2022`,
+      `d3dcompiler_47`, `xact` do not, and the only way in is the CLI.
+      `game-wine.sh --setup` exists. Give the row a **Setup** button that opens
+      the args-style dialog with a verb field plus the common ones, runs
+      `--setup` detached, and says when it starts. A failed install's
+      `log_hint()` already spots dotnet; the button covers the rest by hand.
+      *Done:* the panel test drives the dialog's save path and the argv reaching
+      `game-wine.sh` is `--setup <exe> <verb>`; self-test of `game-wine.sh`
+      already covers the verb landing in the right prefix.
+- [x] **3. Lutris: real launch and runner.** `scan_lutris()` builds
+      `xdg-open lutris:rungame/<slug>` for every yml, installed or not, and the
+      URI handler can fail silently (the panel's `launchProc` already says so,
+      but the row itself promises nothing). Read the yml's `game.exe`/`runner`,
+      run the exe through `engine_row` when it exists, else keep the URI and
+      mark the detail. `ponytail:` the field names come from Lutris' own yml
+      layout — this box has no Lutris games to measure against.
+      *Done:* fixture with an installed yml yields a direct argv; a missing
+      exe keeps the URI row.
+- [x] **4. Cache hits must not go stale silently.** `cached_answer()` keys on
+      `path|size|mtime`, but a re-downloaded archive with the same size and
+      mtime (a `--touch` copy, a restored backup) keeps the old verdict.
+      `cached_walk` has the same shape keyed on the root's own mtime only.
+      Add `dir_stamp` of the parent folder to the archive key... simpler:
+      verify the cached 1 still has a starter by checking the file's mtime
+      against the cache entry's `at`. Measured first: build a zip, classify,
+      replace it with different content at the same size/mtime, show the row.
+      *Done:* the swapped archive reclassifies; unchanged archives still hit.
+- [x] **5. Watch the process, not just the window.** `game-watch.sh` counts a
+      new Hyprland window as "started" — Steam opening its own library window
+      counts too (its own `shortcut:` comment). Compare process names before
+      and after: a new `game.exe`/`wine`/`proton` process tree is the signal,
+      windows the corroboration. Keep the window diff as fallback.
+      *Done:* self-test scenario where only Steam's window appears now fails
+      (names the game); a new game process passes.
+- [x] **6. ProtonDB for shortcuts.** `compat_pass` is keyed by Steam appid and
+      the panel colours only `source == "steam"`. A shortcut with a real appid
+      mapping (`steam_compat`) already resolves a build; colour shortcut rows
+      from the same cache when the mapping exists. No name-matching against
+      ProtonDB for non-Steam titles — that stays out (see "not doing").
+      *Done:* fixture shortcut with a cached tier shows `compat` on the row;
+      a folder row still shows none.
+- [x] **7. Sizes for Steam rows, and `size:>=`/`size:<=`.** The filter's
+      `size:` takes strict `>`/`<` only, and Steam rows carry no `bytes`, so
+      "biggest Steam games" is unanswerable. #1 gives Steam rows `bytes` from
+      `SizeOnDisk`; extend the operator set to `>=`/`<=` in `visibleGames`.
+      *Done:* `size:>=10gb` includes the row at exactly 10 GB in the panel
+      test; `size:>10gb` still excludes it.
+- [x] **8. A `--help` that answers.** Every other mode silently exits 0/2 with
+      a usage line on stderr; the main scan prints nothing a human can use.
+      `--help` prints the modes, the env knobs (`GAMESHELF_*`) and the opts
+      keys, and exits 0. The panel never sends it; a human at a terminal does.
+      *Done:* `scan-games.py --help` exits 0 and names `--classify`, `--sizes`,
+      `--engine`, `--args`, `--starter`, `--collapse`, `--compat`, `--covers`.
+- [x] **9. Bar icon: show what's downloading.** The tooltip breaks the count
+      down by source but says nothing about rows in `state=running`, which is
+      the one thing a user glances at the bar for. Tooltip suffix:
+      "· unpacking X, 4m" when a running state exists; the glyph colour
+      already knows urgent for errors, muted for a running task is enough.
+      *Done:* fixture scan with a running state shows the suffix; finished
+      rows show nothing extra.
+- [x] **10. README: close the stale Known limits.** Four limits were fixed by
+      the last ten (LaunchOptions, per-folder starter, `.x86_64` archives,
+      background classify from the bar) but README still lists them as limits.
+      Rewrite those four bullets to say what happens now; add the new ones
+      (prefix removal, starter choice, source toggles) where they belong.
+      *Done:* `grep -n "not passed on\|One row per folder\|not offered\|runs from the panel" README.md` finds nothing.
+
 ## Where the line is
 
 - **Not doing:** removing dead shortcuts from `shortcuts.vdf` (Steam's file, needs

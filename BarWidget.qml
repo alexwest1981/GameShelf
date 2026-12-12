@@ -64,9 +64,19 @@ BarWidget {
       if (!games[k].dupeOf) played += Number(games[k].played || 0)
     }
     var spent = playedText(played)
+    // A task in flight is the one thing a glance at the bar is for: name it
+    // and how long it has been running, in the row's own words.
+    var running = ""
+    for (var r = 0; r < games.length; r++) {
+      if (games[r].state === "running" && !games[r].dupeOf) {
+        running = " · " + String(games[r].status || "working")
+        break
+      }
+    }
     return "GameShelf — " + gameCount + " game" + (gameCount === 1 ? "" : "s")
       + " (" + parts.join(" · ") + ")"
       + (spent !== "" ? " · " + spent + " played" : "")
+      + running
   }
 
   // Settings arrive as strings; the helper wants a JSON object. Built at scan

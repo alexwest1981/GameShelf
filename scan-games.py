@@ -151,7 +151,7 @@ def steam_icon(home, appid):
 
 
 def scan_steam(home, hidden):
-    games, seen = [], set()
+    games, seen, seen_appid = [], set(), set()
     for lib in sorted(steam_libraries(home)):
         for man in sorted(glob.glob(f"{lib}/steamapps/appmanifest_*.acf")):
             man = os.path.realpath(man)
@@ -163,20 +163,35 @@ def scan_steam(home, hidden):
             name = re.search(r'"name"\s+"([^"]+)"', text)
             if not (appid and name):
                 continue
+            appid = appid.group(1)
+            if appid in seen_appid:
+                continue    # the same game installed in a second library
+            seen_appid.add(appid)
             name = name.group(1)
             if NOT_A_GAME.search(name):
                 continue
-            gid = f"steam:{appid.group(1)}"
+            gid = f"steam:{appid}"
             if gid in hidden:
                 continue
             entry = {
                 "id": gid,
                 "name": name,
                 "source": "steam",
-                "detail": f"appid {appid.group(1)}",
-                "launch": ["xdg-open", f"steam://rungameid/{appid.group(1)}"],
+                "detail": f"appid {appid}",
+                "launch": ["xdg-open", f"steam://rungameid/{appid}"],
             }
-            icon = steam_icon(home, appid.group(1))
+            # Where it lives and what it takes: the manifest knows both, and
+            # the row otherwise has no folder to open and no size to show.
+            installdir = re.search(r'"installdir"\s+"([^"]+)"', text)
+            if installdir:
+                folder = os.path.join(lib, "steamapps", "common", installdir.group(1))
+                if os.path.isdir(folder):
+                    entry["folder"] = os.path.realpath(folder)
+            size = re.search(r'"SizeOnDisk"\s+"(\d+)"', text)
+            if size:
+                entry["bytes"] = int(size.group(1))
+                entry["size"] = human_bytes(int(size.group(1)))
+            icon = steam_icon(home, appid)
             if icon:
                 entry["iconFile"] = icon
             games.append(entry)
@@ -398,25 +413,40 @@ def scan_desktop(opts, hidden):
 
 # ── Lutris ───────────────────────────────────────────────────────────────────
 
-def scan_lutris(home, hidden):
+def scan_lutris(home, hidden, opts=None):
+    """Lutris games, started through their own exe when the yml names one.
+
+    ponytail: no Lutris games on this box, so `game.exe`/`runner` come from
+    Lutris' own yml layout; the rungame URI stays the fallback for an entry
+    whose exe is gone or never was recorded.
+    """
+    opts = opts or {}
     games = []
+    engines, compat = engine_overrides(opts), steam_compat(opts)
     for yml in sorted(glob.glob(f"{home}/.config/lutris/games/*.yml")):
         text = open(yml, errors="replace").read()
         name = re.search(r"^\s*name:\s*(.+)$", text, re.M)
         slug = re.search(r"^\s*slug:\s*(.+)$", text, re.M)
-        # ponytail: no games installed on this box, so the field names come from
-        # Lutris' own yml layout; the filename fallback covers a missing slug.
         slug = (slug.group(1).strip() if slug else os.path.basename(yml)[:-4])
         gid = f"lutris:{slug}"
         if gid in hidden:
             continue
-        games.append({
+        exe = re.search(r"^\s*exe:\s*(.+)$", text, re.M)
+        runner = re.search(r"^\s*runner:\s*(.+)$", text, re.M)
+        exe_path = os.path.expanduser(exe.group(1).strip()) if exe else ""
+        row = {
             "id": gid,
             "name": (name.group(1).strip() if name else slug),
             "source": "lutris",
-            "detail": "lutris:rungame/" + slug,
-            "launch": ["xdg-open", f"lutris:rungame/{slug}"],
-        })
+        }
+        if exe_path and os.path.exists(exe_path):
+            row["launch"], row["engine"], row["engineChoice"] = engine_row(
+                engines, compat, gid, exe_path)
+            row["detail"] = "Lutris · " + (runner.group(1).strip() if runner else "lutris")
+        else:
+            row["detail"] = "lutris:rungame/" + slug
+            row["launch"] = ["xdg-open", f"lutris:rungame/{slug}"]
+        games.append(row)
     return games
 
 
@@ -907,7 +937,13 @@ def archive_cache(opts):
 
 def archive_key(path):
     try:
-        return "%s|%d|%d" % (path, os.path.getsize(path), int(os.path.getmtime(path)))
+        # The parent folder's mtime joins the key: a re-download that replaces
+        # the file (same size, restored mtime) still moves the folder, and a
+        # verdict keyed only on the file itself would survive the swap.
+        parent = os.path.dirname(path) or "."
+        return "%s|%d|%d|%d" % (path, os.path.getsize(path),
+                               int(os.path.getmtime(path)),
+                               int(os.path.getmtime(parent)))
     except OSError:
         return None
 
@@ -1778,7 +1814,7 @@ def scan(opts):
             errors.append(f"shortcuts: {e}")
     if "lutris" in sources:
         try:
-            games += scan_lutris(home, hidden)
+            games += scan_lutris(home, hidden, opts)
         except Exception as e:
             errors.append(f"lutris: {e}")
 
@@ -1936,7 +1972,7 @@ def scan(opts):
     _, compat = compat_cache(opts) if os.environ.get("GAMESHELF_COMPAT") != "0" else (None, {})
     compat_stale, now = 0, time.time()
     for g in games:
-        if g.get("source") != "steam":
+        if g.get("source") not in ("steam", "shortcuts"):
             continue                # ProtonDB is keyed by Steam appid, nothing else
         entry = compat.get(g["id"].split(":", 1)[1]) or {}
         if entry.get("tier"):
@@ -1962,15 +1998,26 @@ def selftest():
     # Mirror the real layout: the default library is listed in the vdf, and the
     # appmanifests live in <library>/steamapps/.
     os.makedirs(f"{tmp}/.steam/steam/steamapps")
-    os.makedirs(f"{tmp}/steam/steamapps")
+    os.makedirs(f"{tmp}/steam/steamapps/common/Test Game")
+    os.makedirs(f"{tmp}/lib2/steamapps/common/Test Game")
     open(f"{tmp}/.steam/steam/steamapps/libraryfolders.vdf", "w").write(
-        '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s/steam"\n\t}\n}\n' % tmp)
+        '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s/steam"\n\t}\n\t"1"\n\t{\n\t\t"path"\t\t"%s/lib2"\n\t}\n}\n' % (tmp, tmp))
     open(f"{tmp}/steam/steamapps/appmanifest_123.acf", "w").write(
-        '"AppState"\n{\n\t"appid"\t\t"123"\n\t"name"\t\t"Test Game"\n}\n')
+        '"AppState"\n{\n\t"appid"\t\t"123"\n\t"name"\t\t"Test Game"\n\t"installdir"\t\t"Test Game"\n\t"SizeOnDisk"\t\t"10737418240"\n}\n')
+    # The same appid in a second library: one row, not two.
+    open(f"{tmp}/lib2/steamapps/appmanifest_123.acf", "w").write(
+        '"AppState"\n{\n\t"appid"\t\t"123"\n\t"name"\t\t"Test Game"\n\t"installdir"\t\t"Test Game"\n\t"SizeOnDisk"\t\t"10737418240"\n}\n')
     open(f"{tmp}/steam/steamapps/appmanifest_9.acf", "w").write(
         '"AppState"\n{\n\t"appid"\t\t"9"\n\t"name"\t\t"Proton Experimental"\n}\n')
     os.makedirs(f"{tmp}/.config/lutris/games")
-    open(f"{tmp}/.config/lutris/games/demo.yml", "w").write("name: Lutris Demo\nslug: lutris-demo\n")
+    lutris_exe = f"{tmp}/lutris-games/DemoGame.exe"
+    os.makedirs(os.path.dirname(lutris_exe))
+    open(lutris_exe, "w").write("MZ")
+    open(f"{tmp}/.config/lutris/games/demo.yml", "w").write(
+        "name: Lutris Demo\nslug: lutris-demo\nrunner: wine\n"
+        "game:\n  exe: %s\n" % lutris_exe)
+    open(f"{tmp}/.config/lutris/games/uri-only.yml", "w").write(
+        "name: URI Game\nslug: uri-only\n")
     os.makedirs(f"{tmp}/.config/heroic/sideload_apps")
     os.makedirs(f"{tmp}/games/vc")
     open(f"{tmp}/games/vc/start.sh", "w").write("#!/bin/sh\n")
@@ -2048,7 +2095,8 @@ def selftest():
     # panel only ever reads this file, it never asks the network itself.
     os.makedirs(f"{tmp}/xdg/gameshelf", exist_ok=True)
     open(f"{tmp}/xdg/gameshelf/protondb.json", "w").write(json.dumps(
-        {"123": {"tier": "gold", "score": 0.87, "total": 42, "at": time.time()}}))
+        {"123": {"tier": "gold", "score": 0.87, "total": 42, "at": time.time()},
+         "987654": {"tier": "gold", "score": 0.87, "total": 42, "at": time.time()}}))
 
     # Desktop entries: a game, a launcher, a Steam shortcut and a hidden one.
     apps = f"{tmp}/.local/share/applications"
@@ -2079,11 +2127,27 @@ def selftest():
     # ProtonDB's word rides along, and only for a Steam appid: a folder game has
     # no page to ask about.
     assert ids["steam:123"].get("compat") == {"tier": "gold", "total": 42}, ids["steam:123"]
+    # A shortcut's appid resolves through the same cache when Steam mapped it:
+    # 987654 is this fixture's mapped build, so its row wears the tier too.
+    assert ids["shortcut:987654"].get("compat") == {"tier": "gold", "total": 42}, \
+        ids["shortcut:987654"]
     assert "compat" not in ids["desktop:pic-game"], ids["desktop:pic-game"]
-    assert out["compatStale"] == 0, out["compatStale"]
+    assert out["compatStale"] == 1, out["compatStale"]  # only 555666 is unasked
     assert "steam:9" not in ids, "Proton is not a game"
     assert ids["heroic:abc"]["launch"] == [f"{tmp}/games/vc/start.sh"], ids["heroic:abc"]
     assert "lutris:lutris-demo" in ids, ids
+    # #1: one row for appid 123 across both libraries, with its folder + size.
+    steam_rows = [g for g in out["games"] if g["id"] == "steam:123"]
+    assert len(steam_rows) == 1, steam_rows
+    assert steam_rows[0].get("folder") in (
+        f"{tmp}/steam/steamapps/common/Test Game",
+        f"{tmp}/lib2/steamapps/common/Test Game"), steam_rows[0]
+    assert steam_rows[0].get("bytes") == 10737418240, steam_rows[0]
+    assert steam_rows[0].get("size") == "10 GB", steam_rows[0]
+    # #3: an installed Lutris exe runs directly; a URI-only entry keeps its URI.
+    assert ids["lutris:lutris-demo"]["launch"][-1] == lutris_exe, ids["lutris:lutris-demo"]
+    assert ids["lutris:uri-only"]["launch"] == ["xdg-open", "lutris:rungame/uri-only"], \
+        ids["lutris:uri-only"]
     folders = [g for g in out["games"] if g["source"] == "folders"]
     assert sorted(g["name"] for g in folders) == ["Guacamelee", "OldPack", "Toys Shop Tidy Up"], folders
     # Only a game inside the games dir has a folder to open: a download has none,
@@ -2346,6 +2410,25 @@ def selftest():
     assert "file:" + os.path.realpath(f"{dl}/Libs.Pack.zip") not in ids3, \
         "a .so-only pack is not a game"
 
+    # ── Cache must not survive a same-size swap ─────────────────────────────
+    # A restored backup of Texture.Pack.zip replaced by a game zip with the
+    # same size and the file's own mtime restored: the parent folder's mtime
+    # is what moves, and the verdict must follow it.
+    swap_path = f"{dl}/Swap.Game.zip"
+    zip_of(swap_path, ["Swap.Game/game/Swap.exe"])
+    classify_archives(opts3)
+    before = cached_answer(os.path.realpath(swap_path), archive_cache(opts3)[1])
+    assert before == 1, before
+    st = os.stat(swap_path)
+    with zipfile.ZipFile(swap_path, "w") as z:
+        z.writestr("Swap.Game/wood.png", "MZ" * 64)
+    os.utime(swap_path, (st.st_atime, st.st_mtime))
+    classify_archives(opts3)
+    after = cached_answer(os.path.realpath(swap_path), archive_cache(opts3)[1])
+    assert after == 0, after
+    ids3 = {g["id"]: g for g in scan(opts3)["games"]}
+    assert "file:" + os.path.realpath(swap_path) not in ids3, "the swapped archive is not a game anymore"
+
     # ── Starter choice per folder ───────────────────────────────────────────
     # A folder with two starters: the native ranker wins by default, the
     # folder's own pick (starters.json) wins over the rank.
@@ -2577,7 +2660,43 @@ def selftest():
     print("selftest ok:", sorted(ids), "| counts", out["counts"])
 
 
+HELP = """scan-games.py — GameShelf's scanner and rememberer.
+
+Usage:
+  scan-games.py [opts-json]                 print the scan as one line of JSON
+  scan-games.py --selftest                  run the fixture self-checks
+  scan-games.py --help                      this text
+
+Background passes (the panel and the bar run these out of band):
+  --classify                              list archives, fill the cache
+  --sizes                                 measure game folders and prefixes
+  --covers                                look up covers for folder games
+  --compat                                ask ProtonDB, one appid at a time
+
+Per-game rememberers (what the panel's buttons write):
+  --engine '<id> <auto|wine|proton|steam>'
+  --args   '{"id": "<id>", "args": "-windowed -dx11"}'
+  --starter '{"folder": "<dir>", "path": "<starter>"}'
+  --collapse "steam,desktop"              sections to keep folded
+
+opts keys (inside the JSON object): home, sources, folders, hidden,
+stateDir, desktopDirs, gamesDir. `sources` is a list of steam, shortcuts,
+lutris, heroic, desktop, folders; an absent key means the default.
+
+Environment:
+  GAMESHELF_STATE_DIR   where task states and rememberers live
+  GAMESHELF_GAMES_DIR   where Unpack puts games (default ~/Games)
+  GAMESHELF_WINE_DIR    where game-wine.sh keeps prefixes
+  GAMESHELF_PROTON      pin one Proton build
+  GAMESHELF_COVERS=0    skip cover lookups
+  GAMESHELF_COMPAT=0    skip ProtonDB lookups
+"""
+
+
 def main():
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(HELP)
+        return 0
     if "--selftest" in sys.argv:
         return selftest()
     opts = {}

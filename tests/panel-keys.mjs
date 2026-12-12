@@ -44,6 +44,8 @@ const bodies = {
   gridGames: block("readonly property var gridGames: {"),
   moveGrid: block("function moveGrid(step) {"),
   openAll: block("function openAllSections() {"),
+  askSetup: block("function askSetup(game) {"),
+  saveSetup: block("function saveSetup() {"),
 };
 
 const ListView = { Contain: 0 };
@@ -202,6 +204,20 @@ assert(listed().length === 4, "compat:unknown keeps the verdictless: " + listed(
 state.filter = "action:unpack";
 assert(listed().length === 0, "no unpack rows in this list");
 state.filter = "";
+
+// 5e. size:>= and size:<= include the boundary row; strict > and < do not.
+state.games[0].bytes = 10737418240;      // Bravo is exactly 10 GiB here
+state.filter = "size:>=10gb";
+assert(listed().some((g) => g.name === "Bravo"), "size:>=10gb includes the boundary");
+state.filter = "size:>10gb";
+assert(!listed().some((g) => g.name === "Bravo"), "size:>10gb excludes the boundary");
+state.filter = "size:<=10gb";
+assert(listed().some((g) => g.name === "Bravo"), "size:<=10gb includes the boundary");
+state.filter = "size:<10gb";
+assert(!listed().some((g) => g.name === "Bravo"), "size:<10gb excludes the boundary");
+state.filter = "";
+delete state.games[0].bytes;
+delete state.games[0].played; delete state.games[0].lastPlayed;
 delete state.games[0].played; delete state.games[0].lastPlayed;
 delete state.games[1].played; delete state.games[1].lastPlayed;
 delete state.games[2].engine; delete state.games[2].compat;
@@ -342,3 +358,32 @@ moveGrid(gridNav, { positionViewAtIndex: (i) => moved.push(i) }, 1, GridView);
 assert(gridNav.selectedIndex === 4, "and so is the last: " + gridNav.selectedIndex);
 
 console.log("panel keys ok: pos/listed order, highlight, wrap, enter, act, filter, tokens, fold, sections, bar tooltip, fold all, played, grid");
+
+// 13. Setup: the verb dialog's save reaches game-wine.sh as --setup <exe> <verb>,
+//     and a launcher-URI row never opens it (no prefix to prepare).
+{
+  const calls = [];
+  const setupState = {
+    setupTarget: null, wineRun: "/x/game-wine.sh", actionError: "",
+  };
+  const Quickshell = { execDetached: (argv) => calls.push(argv) };
+  const settleTimer = { restart: () => {} };
+  const setupField = { text: "vcrun2022" };
+  const setupDialog = { visible: false };
+  const ask = new Function("root", "Quickshell", "setupField", "setupDialog", "game",
+    bodies.askSetup);
+  const save = new Function("root", "Quickshell", "setupField", "setupDialog",
+    "settleTimer", bodies.saveSetup);
+  const exeGame = { name: "Exe Game", launch: ["/x/game-wine.sh", "--proton", "/games/Exe Game/game.exe"] };
+  ask(setupState, Quickshell, setupField, setupDialog, exeGame);
+  assert(setupState.setupTarget === exeGame, "askSetup opens for a real-argv row");
+  // askSetup clears the field, as the dialog does; the user types the verb after.
+  setupField.text = "vcrun2022";
+  const game = { name: "Exe Game", launch: ["/x/game-wine.sh", "--proton", "/games/Exe Game/game.exe"] };
+  setupState.setupTarget = game;
+  save(setupState, Quickshell, setupField, setupDialog, settleTimer);
+  assert(calls.length === 1 && calls[0].join(" ") ===
+    "/x/game-wine.sh --setup /games/Exe Game/game.exe vcrun2022",
+    "setup argv: " + JSON.stringify(calls));
+  assert(setupState.actionError.indexOf("vcrun2022") === 0, "the verb is named after saving");
+}

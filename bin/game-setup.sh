@@ -86,26 +86,60 @@ unpack() {
     # A repack carries one top folder; keep its name, so ~/Games looks exactly
     # like a repack unpacked by hand. Anything else moves in as the stem.
     #
-    # The destination must be a *fresh* folder GameShelf creates: `mv` into an
-    # existing directory nests the copy inside it, and the state would then
-    # record a folder full of files we did not make — Remove game would delete
-    # the user's own contents with the game. So both names are taken or the
-    # move is refused, never merged (marketplace #18034 finding), and the
-    # state records created=yes so remove() only ever deletes recursively
-    # what unpack() created.
+    # The destination is claimed atomically with mkdir — never check-then-move
+    # (marketplace #18034, second round): a folder another process creates
+    # between the check and the mv would otherwise receive the content and be
+    # recorded ours, and recursive removal could then delete files GameShelf
+    # did not make. mkdir fails if the name is taken, so the loop just tries
+    # the next one; the content then moves into the folder we ourselves
+    # created, and the state records created=yes only after that move has
+    # succeeded.
     top=
     [ "$(ls -A "$stage" | wc -l)" -eq 1 ] && top=$(ls -A "$stage") && [ -d "$stage/$top" ] || top=
     if [ -n "$top" ]; then
-        target=$GAMES_DIR/$top
-        n=2
-        while [ -e "$target" ]; do target="$GAMES_DIR/$top ($n)"; n=$((n + 1)); done
-        mv "$stage/$top" "$target" || { rm -rf "$stage"; write_state failed unpack "$title" "dest=$GAMES_DIR" "error=could not move the unpacked folder"; say "Could not unpack $title"; exit 1; }
+        src="$stage/$top"
+        stem="$top"
+    else
+        src="$stage"
+        stem="$title"
+    fi
+    target=
+    n=1
+    while :; do
+        cand="$GAMES_DIR/$stem"
+        [ "$n" -gt 1 ] && cand="$GAMES_DIR/$stem ($n)"
+        if mkdir "$cand" 2>/dev/null; then target="$cand"; break; fi
+        n=$((n + 1))
+    done
+    if [ "$src" = "$stage" ]; then
+        # The stage itself becomes the game: move its contents into the
+        # claimed folder, then drop the empty stage.
+        fail=
+        for c in "$stage"/* "$stage"/.[^.]*; do
+            [ -e "$c" ] || continue
+            mv "$c" "$target/" || fail=1
+        done
+        if [ -n "$fail" ]; then
+            rm -rf "$target" "$stage"
+            write_state failed unpack "$title" "dest=$GAMES_DIR" "error=could not move the unpacked folder"
+            say "Could not unpack $title"; exit 1
+        fi
         rmdir "$stage" 2>/dev/null || true
     else
-        target=$GAMES_DIR/$title
-        n=2
-        while [ -e "$target" ]; do target="$GAMES_DIR/$title ($n)"; n=$((n + 1)); done
-        mv "$stage" "$target" || { write_state failed unpack "$title" "dest=$GAMES_DIR" "error=could not move the unpacked folder"; say "Could not unpack $title"; exit 1; }
+        # src is the archive's one top folder; its contents become the game,
+        # so they move into the claimed folder (mv src target/ would nest a
+        # second copy of the name inside it).
+        fail=
+        for c in "$src"/* "$src"/.[^.]*; do
+            [ -e "$c" ] || continue
+            mv "$c" "$target/" || fail=1
+        done
+        if [ -n "$fail" ]; then
+            rm -rf "$target" "$stage"
+            write_state failed unpack "$title" "dest=$GAMES_DIR" "error=could not move the unpacked folder"
+            say "Could not unpack $title"; exit 1
+        fi
+        rmdir "$src" "$stage" 2>/dev/null || true
     fi
     {
         printf 'state=ready\nkind=unpack\ntitle=%s\ntask=%s\ndest=%s\ncreated=yes\nsince=%s\n' \
@@ -356,6 +390,9 @@ PY
     # Both unpack names taken: the content must land in a fresh folder (3),
     # never nested inside a pre-existing one — and the pre-existing folders keep
     # their own files untouched. A state dest records created=yes for remove().
+    # The claim is atomic: mkdir takes the name or fails, so a folder created
+    # by someone else in the glare between check and move can never be the
+    # destination (marketplace #18034, second round).
     python3 - "$tmp/Clash.zip" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:

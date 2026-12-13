@@ -43,17 +43,24 @@ is_launcher_proc() {
     esac
 }
 
+# game_procs_added <after-file> <before-file>: list every non-launcher process
+# present in after-file that was absent from before-file.
+game_procs_added() {
+    [ -f "$1" ] || return 1
+    found=1
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        is_launcher_proc "$p" && continue
+        grep -qxF -- "$p" "$2" 2>/dev/null || { echo "$p"; found=0; }
+    done < "$1"
+    return "$found"
+}
+
 # game_proc_present <after-file> <before-file>: echo a new non-launcher
 # process name, or nothing. The exe a Wine/Proton launch spawns (game.exe,
 # wine64, a native binary) is the signal; a launcher window is not.
 game_proc_present() {
-    [ -f "$1" ] || return 1
-    while IFS= read -r p; do
-        [ -n "$p" ] || continue
-        is_launcher_proc "$p" && continue
-        grep -qxF -- "$p" "$2" 2>/dev/null || { echo "$p"; return 0; }
-    done < "$1"
-    return 1
+    game_procs_added "$1" "$2" | head -n 1 | grep .
 }
 
 # record <id> <name> <at> <add-seconds>: at 0 keeps the stored start time, played
@@ -216,7 +223,27 @@ selftest() {
     grep -q "Some Game" "$tmp/notes" \
         || { echo "selftest FAILED: a launcher-only start is not named" >&2; exit 1; }
 
-    echo "selftest ok: no-window names it, a window records the launch, a launcher window alone fails, an unreadable list guesses nothing"
+    # An unrelated desktop process opened after the game must not keep the
+    # watcher alive once the game window and game process have exited.
+    : > "$tmp/notes"
+    cp "$tmp/one.json" "$tmp/unrel.json.0"
+    cp "$tmp/two.json" "$tmp/unrel.json.1"
+    cp "$tmp/two.json" "$tmp/unrel.json.2"
+    cp "$tmp/one.json" "$tmp/unrel.json.3"
+    printf 'sh\nbash\n' > "$tmp/punrel.txt.0"
+    printf 'sh\nbash\ngame.exe\n' > "$tmp/punrel.txt.1"
+    printf 'sh\nbash\ngame.exe\nunrelated\n' > "$tmp/punrel.txt.2"
+    printf 'sh\nbash\nunrelated\n' > "$tmp/punrel.txt.3"
+    printf 'sh\nbash\nunrelated\n' > "$tmp/punrel.txt.4"
+    XDG_DATA_HOME="$tmp/xdg" SCENARIO="$tmp/unrel.json" COUNT="$tmp/c6" \
+        PSCN="$tmp/punrel.txt" PCOUNT="$tmp/pc6" NOTES="$tmp/notes" \
+        GAMESHELF_WATCH_POLL=0 GAMESHELF_WATCH_FAST=0 PATH="$tmp/bin:$PATH" \
+        timeout 10 sh "$0" 0 "Clean Exit" "file:/games/clean" \
+        || { echo "selftest FAILED: unrelated process kept watch alive" >&2; exit 1; }
+    [ "$(cat "$tmp/pc6")" -le 5 ] \
+        || { echo "selftest FAILED: watch lingered on unrelated proc (ps calls: $(cat "$tmp/pc6"))" >&2; exit 1; }
+
+    echo "selftest ok: no-window names it, a window records the launch, a launcher window alone fails, an unreadable list guesses nothing, unrelated procs do not keep watch alive"
 }
 
 [ "${1:-}" = "--selftest" ] && { selftest; exit $?; }
@@ -227,8 +254,8 @@ id=${3:-}
 
 command -v hyprctl >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
-b=$(mktemp) && a=$(mktemp) && c=$(mktemp) && pb=$(mktemp) && pa=$(mktemp) || exit 0
-trap 'rm -f "$b" "$a" "$c" "$pb" "$pa"' EXIT
+b=$(mktemp) && a=$(mktemp) && c=$(mktemp) && pb=$(mktemp) && pa=$(mktemp) && pt=$(mktemp) || exit 0
+trap 'rm -f "$b" "$a" "$c" "$pb" "$pa" "$pt"' EXIT
 clients > "$b"
 procs > "$pb"
 [ -s "$b" ] || exit 0
@@ -258,6 +285,11 @@ record "$id" "$name" "$start" 0
 # both gone ends it. The poll checks for any process absent from the baseline
 # ($pb), not the start-time comm name: a launcher handing off to the real
 # binary changes the name while the game is still running.
+# Track only the game processes present at startup (plus a one-shot hand-off
+# on the first poll if a launcher swapped to the real binary). Checking every
+# post-baseline process forever keeps the watcher alive whenever any unrelated
+# desktop app opens later.
+game_procs_added "$pa" "$pb" | sort -u > "$pt"
 classes=$(printf '%s\n' "$added" | cut -d' ' -f1)
 polled=0
 while :; do
@@ -269,11 +301,13 @@ while :; do
     polled=$((polled + 1))
     hyprctl clients -j 2>/dev/null | jq -r '.[].class' 2>/dev/null | sort -u > "$c"
     window_up=$(printf '%s\n' "$classes" | comm -12 - "$c" | grep -q . && echo 1 || echo 0)
-    # Any process that was not in the baseline ($pb), not only the name seen at
-    # start: a launcher hand-off (game.exe -> the real binary) keeps a new
-    # name alive while the original comm is long gone.
     procs > "$pa"
-    proc_up=$(game_proc_present "$pa" "$pb" >/dev/null 2>&1 && echo 1 || echo 0)
+    proc_up=$(comm -12 "$pt" "$pa" | grep -q . && echo 1 || echo 0)
+    if [ "$proc_up" = 0 ] && [ "$polled" -eq 1 ]; then
+        if game_procs_added "$pa" "$pb" | sort -u > "$pt" && [ -s "$pt" ]; then
+            proc_up=1
+        fi
+    fi
     [ "$window_up" = 1 ] || [ "$proc_up" = 1 ] || break
 done
 record "$id" "$name" 0 $(( $(date +%s) - start ))

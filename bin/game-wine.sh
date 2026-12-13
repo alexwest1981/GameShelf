@@ -67,12 +67,14 @@ if [ "$mode" = selftest ]; then
     # Experimental, the one that breaks first when an old game stops starting.
     common="$tmp/home/.local/share/Steam/steamapps/common"
     for b in "Proton - Experimental" "Proton 9.0" "Proton 10.0"; do
-        mkdir -p "$common/$b"
-        printf '#!/bin/sh\necho "%s"\n' "$b" > "$common/$b/proton"
-        chmod +x "$common/$b/proton"
+        mkdir -p "$common/$b/files/bin"
+        printf '#!/bin/sh\necho "%s|$1"\n' "$b" > "$common/$b/proton"
+        printf '#!/bin/sh\necho "$WINEPREFIX|$*" >> "%s/ws.log"\n' "$tmp" > "$common/$b/files/bin/wineserver"
+        chmod +x "$common/$b/proton" "$common/$b/files/bin/wineserver"
     done
     pick=$(HOME="$tmp/home" GAMESHELF_WINE_DIR="$tmp/wine" "$0" --proton "$tmp/dir/Game.exe" 2>&1)
-    [ "$pick" = "Proton 10.0" ] || ok=""
+    [ "$pick" = "Proton 10.0|waitforexitandrun" ] || ok=""
+    grep -q "$p/pfx|-k" "$tmp/ws.log" 2>/dev/null || ok=""
     # --list names every candidate and marks the chosen one; a pin wins.
     listed=$(HOME="$tmp/home" GAMESHELF_WINE_DIR="$tmp/wine" "$0" --list 2>&1)
     case "$listed" in
@@ -253,7 +255,20 @@ if [ "$proton" = 1 ]; then
             export SteamGameId="${GAMESHELF_STEAM_APP_ID:-0}"
             mkdir -p "$PROTON_LOG_DIR"
         fi
-        exec "$build/proton" run "$exe" "$@"
+        # Wait for any stale wineserver before starting, and tear down the
+        # prefix's wineserver on exit so background Wine daemons cannot
+        # outlive the game across runs.
+        cleanup_proton() {
+            for ws in "$build/files/bin/wineserver" "$build/dist/bin/wineserver"; do
+                [ -x "$ws" ] || continue
+                WINEPREFIX="$data/pfx" "$ws" -k >/dev/null 2>&1 || true
+                break
+            done
+        }
+        trap cleanup_proton EXIT
+        rc=0
+        "$build/proton" waitforexitandrun "$exe" "$@" || rc=$?
+        exit "$rc"
     fi
     echo "game-wine.sh: no Proton build found, falling back to wine" >&2
 fi

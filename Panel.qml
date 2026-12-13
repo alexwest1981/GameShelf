@@ -1197,8 +1197,20 @@ Item {
             else event.accepted = false
           }
           // The row's hover buttons, on the keyboard: none of these keys mean
-          // anything to a one-line field with Ctrl held.
+          // anything to a one-line field with Ctrl held. Home/End live here
+          // too: Qt's Keys attached type has no onHomePressed/onEndPressed
+          // properties (only the few names the shell itself uses — Up, Down,
+          // Left, Right, Return, Enter, Escape, Delete), and naming one kills
+          // the component at load. Grid ends: first and last card.
           Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Home) {
+              if (root.gridMode) { root.moveGrid(-root.gridGames.length); event.accepted = true }
+              return
+            }
+            if (event.key === Qt.Key_End) {
+              if (root.gridMode) { root.moveGrid(root.gridGames.length); event.accepted = true }
+              return
+            }
             if (!(event.modifiers & Qt.ControlModifier)) return
             var game = root.currentGames()[root.selectedIndex]
             if (!game && event.key !== Qt.Key_R) return
@@ -1210,21 +1222,6 @@ Item {
           }
           Keys.onReturnPressed: root.launchSelected()
           Keys.onEnterPressed: root.launchSelected()
-          // Grid browsing ends: Home/End are the first and last card, PgUp/PgDn
-          // three rows at a time — the same jumps the list view gives its own
-          // field. Accepted so the field's caret does not also move.
-          Keys.onHomePressed: function(event) {
-            if (root.gridMode) { root.moveGrid(-root.gridGames.length); event.accepted = true }
-          }
-          Keys.onEndPressed: function(event) {
-            if (root.gridMode) { root.moveGrid(root.gridGames.length); event.accepted = true }
-          }
-          Keys.onPageDownPressed: function(event) {
-            if (root.gridMode) { root.moveGrid(3 * root.gridColumns); event.accepted = true }
-          }
-          Keys.onPageUpPressed: function(event) {
-            if (root.gridMode) { root.moveGrid(-3 * root.gridColumns); event.accepted = true }
-          }
           // Escape empties the field first, and only then closes the panel — but
           // while the remove dialog is up the press belongs to that dialog.
           Keys.onEscapePressed: function(event) {

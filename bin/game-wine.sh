@@ -68,12 +68,16 @@ if [ "$mode" = selftest ]; then
     common="$tmp/home/.local/share/Steam/steamapps/common"
     for b in "Proton - Experimental" "Proton 9.0" "Proton 10.0"; do
         mkdir -p "$common/$b/files/bin"
-        printf '#!/bin/sh\necho "%s|$1"\n' "$b" > "$common/$b/proton"
+        printf '#!/bin/sh\necho "%s|$*"\n' "$b" > "$common/$b/proton"
         printf '#!/bin/sh\necho "$WINEPREFIX|$*" >> "%s/ws.log"\n' "$tmp" > "$common/$b/files/bin/wineserver"
         chmod +x "$common/$b/proton" "$common/$b/files/bin/wineserver"
     done
+    printf '%s\n\n%s\n' '-force-d3d11' '-windowed' > "$p/args"
     pick=$(HOME="$tmp/home" GAMESHELF_WINE_DIR="$tmp/wine" "$0" --proton "$tmp/dir/Game.exe" 2>&1)
-    [ "$pick" = "Proton 10.0|waitforexitandrun" ] || ok=""
+    case "$pick" in
+        "Proton 10.0|waitforexitandrun "*"/Game.exe -force-d3d11 -windowed") ;;
+        *) ok="" ;;
+    esac
     grep -q "$p/pfx|-k" "$tmp/ws.log" 2>/dev/null || ok=""
     # --list names every candidate and marks the chosen one; a pin wins.
     listed=$(HOME="$tmp/home" GAMESHELF_WINE_DIR="$tmp/wine" "$0" --list 2>&1)
@@ -237,6 +241,14 @@ if [ "$mode" = setup ]; then
 fi
 
 export WINEDEBUG="${WINEDEBUG:--all}"
+
+# Per-prefix launch arguments, one per line ($data/args), so a game launched
+# from GameShelf can carry flags like -force-d3d11 without panel changes.
+if [ -r "$data/args" ]; then
+    while IFS= read -r a; do
+        [ -n "$a" ] && set -- "$@" "$a"
+    done < "$data/args"
+fi
 
 # Games read their data files relative to their own folder.
 cd "$dir"

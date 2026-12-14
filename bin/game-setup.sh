@@ -90,10 +90,11 @@ unpack() {
     # (marketplace #18034, second round): a folder another process creates
     # between the check and the mv would otherwise receive the content and be
     # recorded ours, and recursive removal could then delete files GameShelf
-    # did not make. mkdir fails if the name is taken, so the loop just tries
-    # the next one; the content then moves into the folder we ourselves
-    # created, and the state records created=yes only after that move has
-    # succeeded.
+    # did not make. Only "name taken" (EEXIST) retries with the next name;
+    # every other mkdir failure — disk full, permission, read-only fs — is
+    # reported at once and the stage is cleaned up, never looped on
+    # (marketplace #18034, third round). created=yes is written only after
+    # the content has moved into the folder we ourselves created.
     top=
     [ "$(ls -A "$stage" | wc -l)" -eq 1 ] && top=$(ls -A "$stage") && [ -d "$stage/$top" ] || top=
     if [ -n "$top" ]; then
@@ -108,8 +109,21 @@ unpack() {
     while :; do
         cand="$GAMES_DIR/$stem"
         [ "$n" -gt 1 ] && cand="$GAMES_DIR/$stem ($n)"
-        if mkdir "$cand" 2>/dev/null; then target="$cand"; break; fi
+        err=$(mkdir "$cand" 2>&1 >/dev/null) && { target="$cand"; break; }
+        case "$err" in
+            *"File exists"*) ;;
+            *)
+                rm -rf "$stage"
+                write_state failed unpack "$title" "dest=$GAMES_DIR" "error=could not create the game folder"
+                say "Could not unpack $title"; exit 1
+                ;;
+        esac
         n=$((n + 1))
+        if [ "$n" -gt 1000 ]; then
+            rm -rf "$stage"
+            write_state failed unpack "$title" "dest=$GAMES_DIR" "error=no free game folder name"
+            say "Could not unpack $title"; exit 1
+        fi
     done
     if [ "$src" = "$stage" ]; then
         # The stage itself becomes the game: move its contents into the
@@ -413,6 +427,45 @@ PY
         || { echo "selftest FAILED: a pre-existing folder was moved into"; exit 1; }
     [ ! -e "$tmp/Games/Clash/game" ] && [ ! -e "$tmp/Games/Clash (2)/game" ] \
         || { echo "selftest FAILED: unpack nested into a pre-existing folder"; exit 1; }
+
+    # A creation error that is not "name taken" (full disk, read-only) must
+    # fail at once — never retry forever, never keep the stage (marketplace
+    # #18034, third round). A PATH stub makes mkdir fail with ENOSPC-shaped
+    # text only for the claim, and counts the calls: the loop must stop at 1.
+    python3 - "$tmp/Alien.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("Alien/game/Alien.exe", "MZ")
+PY
+    mkdir -p "$tmp/stubbin"
+    cat > "$tmp/stubbin/mkdir" <<'STUB'
+#!/bin/sh
+# The claim mkdir (last argument under $GAMES_DIR) fails like a full disk;
+# every other mkdir (stage, state dir) passes through to the real one.
+case "$*" in
+    *"/Games/Alien"*)
+        n=$(cat "$GAMESHELF_STUB_COUNT" 2>/dev/null || echo 0); n=$((n + 1))
+        echo "$n" > "$GAMESHELF_STUB_COUNT"
+        echo "mkdir: cannot create directory '$2': No space left on device" >&2
+        exit 1 ;;
+esac
+exec /bin/mkdir "$@"
+STUB
+    chmod +x "$tmp/stubbin/mkdir"
+    set -- unpack "$tmp/Alien.zip"; archive=$(readlink -f "$2")
+    task=$archive; state_file="$STATE_DIR/$(printf '%s' "$task" | md5sum | cut -c1-16).state"
+    if ( GAMESHELF_STUB_COUNT="$tmp/mkdir-calls" PATH="$tmp/stubbin:$PATH" archive="$archive" state_file="$state_file" unpack ) 2>/dev/null; then
+        echo "selftest FAILED: unpack claimed a folder on a full disk"; exit 1
+    fi
+    grep -qx 'state=failed' "$state_file" \
+        || { echo "selftest FAILED: a full-disk claim did not record failure"; exit 1; }
+    calls=$(cat "$tmp/mkdir-calls" 2>/dev/null || echo 0)
+    [ "$calls" = 1 ] \
+        || { echo "selftest FAILED: mkdir retried a non-EEXIST error ($calls tries)"; exit 1; }
+    [ -z "$(find "$tmp/Games" -name '.gameshelf-unpack.*' -print -quit)" ] \
+        || { echo "selftest FAILED: a failed claim left the stage behind"; exit 1; }
+    [ ! -e "$tmp/Games/Alien" ] \
+        || { echo "selftest FAILED: a failed claim left a game folder"; exit 1; }
 
     # A game folder is deleted with the same verb, but only inside GAMES_DIR and
     # only when GameShelf made it: the busy state above carries created=yes.
